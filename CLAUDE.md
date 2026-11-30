@@ -289,7 +289,40 @@ includes the event, so a push cannot cancel the nightly dispatch.
 
 ## Platform layer (Weeks 5–10, planned)
 
-Status: specification only; nothing below exists yet. Update this section as each week lands.
+Status: Week 5 done (below); the rest is specification. Update this section as each week lands.
+
+### Week 5: the image boots and reads the board sensor
+
+```
+platform/qemu/build.sh            # QEMU at QEMU_REF + patches/ -> ~/.cache/mini-bmc-platform/qemu
+platform/scripts/build_image.sh   # Buildroot at BUILDROOT_REF + br2-external -> .../buildroot-output
+platform/scripts/run_qemu.sh      # boot on ast2600-evb, console on the terminal (Ctrl-A X quits)
+.venv/bin/pytest platform/tests   # boot test; skipped when nothing is built
+```
+
+- Pins: QEMU `v11.1.3` (`platform/qemu/QEMU_REF`), Buildroot `2026.08.2`
+  (`platform/br2-external/BUILDROOT_REF`); both scripts refuse to build if the tag has moved.
+  Ubuntu 22.04's QEMU 6.2 is unusable: its `ast2600-evb` reuses the AST2500 I2C layout, with no
+  TMP105 on bus 8. Host packages for the QEMU build: `ninja-build pkg-config libglib2.0-dev
+  libpixman-1-dev python3-venv flex bison`.
+- `mini_bmc_ast2600_defconfig` differs from Buildroot's `aspeed_ast2600evb_defconfig` only as its
+  header lists: no U-Boot or flash image (QEMU loads `zImage`, `rootfs.cpio` and the DTB with
+  `-kernel/-initrd/-dtb`; the console comes from the DTB's `bootargs`), `i2c-tools` (needs
+  `BUSYBOX_SHOW_OTHERS`) and `lm-sensors`, `BR2_JLEVEL=4`, root without a password.
+- `build_image.sh` runs make under `env -i` with a fixed `PATH`: on WSL the Windows PATH (spaces)
+  and Anaconda (host-cmake found its Qt) broke the build. Sources, downloads and output live in
+  `~/.cache/mini-bmc-platform`, outside the repo. Times on the 8-core, 5 GB WSL machine: QEMU about
+  8 min, first Buildroot build 14 min, boot to login a few seconds.
+- Confirmed on the booted image: Linux `i2c-8` is QEMU's `aspeed.i2c.bus.8` (`8-004d` bound to
+  `lm75`, adapter `1e78a480.i2c`), so QEMU bus N is DT `&i2cN`. The TMP105 reads 0 °C (QEMU's reset
+  value) until set over QMP. On `i2c-7` the EEPROM shows as `7-0050`..`7-0053`; the ADT7490 node
+  (`7-002e`) gets no driver: the `adt7475` driver logs a few lines from failed reads and does not
+  bind, and `i2cget` there fails. Buses 13–15 log "Error applying setting" (pinctrl not modelled):
+  harmless.
+- `platform/tests/test_boot.py` drives the serial console: login, `8-004d` bound to `lm75`, a
+  `temp1_input` in the TMP105 range (found by hwmon name), `i2cget`, `sensors`. Command output is
+  delimited by markers written as `BE''GIN` so the echoed command line (BusyBox redraws it, wrapped
+  at 80 columns) can never match.
 
 ### Goal
 
@@ -458,7 +491,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 2** — `redfishd` MVP endpoints, pytest suite, schema validation, Docker Compose, CI → **MVP done**
 - [x] **Week 3** — firmware update + rollback (UpdateService, TaskService, A/B slots), fault-injection tests (stuck detection, issue #4), DMTF Redfish Service Validator in CI
 - [x] **Week 4 (stretch)** — nightly regression run scheduled by Coworkify; failed-log triage via a Codoctopus agent step (live: green run and refused dispatch; the red path with the model has only run against fake GitHub and model)
-- [ ] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
+- [x] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
 - [ ] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU, with qtest
 - [ ] **Week 7** — platform: `mb_psu100` Linux PMBus driver, DT binding, KUnit
 - [ ] **Week 8** — platform: fault injection over QMP, hwmon alarms

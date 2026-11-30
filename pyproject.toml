@@ -15,6 +15,6 @@ line-length = 100
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "PT", "RUF"]
 
 [tool.pyrefly]
-project-includes = ["tests"]
+project-includes = ["tests", "platform/tests"]
 python-interpreter-path = ".venv/bin/python"
 search-path = ["redfishd", "tests"]

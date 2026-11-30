@@ -1,0 +1,4 @@
+# The Buildroot release platform/scripts/build_image.sh builds with; the commit guards against a
+# moved tag. Its aspeed_ast2600evb_defconfig is what configs/mini_bmc_ast2600_defconfig derives from.
+BUILDROOT_TAG=2026.08.2
+BUILDROOT_COMMIT=cd8011d7c9965e1bcfc9c18d4272943f9c333b68

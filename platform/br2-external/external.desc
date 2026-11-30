@@ -1,0 +1,2 @@
+name: MINI_BMC
+desc: mini-bmc platform layer: board config, and later the mb_psu100 driver and sensord packages
