@@ -247,6 +247,9 @@ uses to check that Basic auth and logins require HTTPS: it marks those two check
 - [x] `AccountService` with the predefined roles (read-only)
 - [x] HTTPS with a self-signed certificate made on first start; no Protocol Validator failures
 - [x] Nightly regression scheduled by Coworkify, with failures triaged by a Codoctopus agent step
+- [ ] Platform layer: a Buildroot image on QEMU's AST2600 machine, a fictional PMBus power
+      supply (MB-PSU100) as a QEMU device model, its Linux driver, and `sensord` reading hwmon,
+      so a reading travels register → kernel → Redfish (plan in [CLAUDE.md](CLAUDE.md#platform-layer-weeks-510-planned))
 
 ## Development
 
