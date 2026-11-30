@@ -287,6 +287,136 @@ CI side: `workflow_dispatch` input `repeat` loops the integration suite; each ru
 "failed in K of N runs" when repeated (max 10 per step, GitHub's limit). The concurrency group
 includes the event, so a push cannot cancel the nightly dispatch.
 
+## Platform layer (Weeks 5–10, planned)
+
+Status: specification only; nothing below exists yet. Update this section as each week lands.
+
+### Goal
+
+Replace the software-simulated sensors with a real Linux driver stack on an emulated BMC
+SoC, so a reading travels register → kernel driver → hwmon sysfs → `sensord` → Redfish:
+
+```
+Redfish client
+  → redfishd                      (host, Compose; unchanged)
+  → socat bridge                  (host ⇄ guest, TCP over QEMU user networking)
+  → sensord --backend hwmon       (cross-compiled for ARM, runs in the guest)
+  → /sys/class/hwmon/*
+  → mb_psu100 PMBus driver        (out-of-tree Linux module, ours)
+  → AST2600 I2C controller        (QEMU, upstream)
+  → MB-PSU100 device model        (QEMU, ours)
+  on QEMU machine ast2600-evb, image built with Buildroot
+```
+
+### Design decisions
+
+- **The chip is fictional (MB-PSU100).** Modelling a real chip (e.g. ADM1272) would leave
+  nothing to write on the Linux side: upstream already has the driver. The fictional chip has
+  standard PMBus commands plus manufacturer-specific ones, so the driver must use the PMBus
+  core's hooks the way real vendor drivers do.
+- **The QEMU device is a patch series** against a pinned QEMU tag (`platform/qemu/QEMU_REF`).
+  QEMU has no out-of-tree device API. The device is attached on the command line
+  (`-device mb-psu100,bus=aspeed.i2c.bus.N,address=0x58,id=psu0`), so the machine code is not
+  patched.
+- **The driver is an out-of-tree module**, built by a Buildroot `BR2_EXTERNAL` package, bound
+  through the device tree. Debug fallback without DT:
+  `echo mb_psu100 0x58 > /sys/bus/i2c/devices/i2c-N/new_device`.
+- **redfishd stays on the host.** FastAPI in a Buildroot image is heavy and not the point.
+  `sensord` and `redfishd` stay unchanged on their socket protocol; two `socat` processes carry it
+  (guest: `TCP-LISTEN:7000,fork UNIX-CONNECT:/run/sensord.sock`; host: the reverse, into the
+  Compose volume). No auth on that TCP hop: it is bound to `127.0.0.1` through QEMU's `hostfwd`.
+- **Fault injection moves to QEMU.** In hwmon mode `sensord` cannot change hardware;
+  `inject_fault` returns `unsupported_in_hwmon_mode`. Faults are set on the device model through
+  QMP (`qom-set /machine/peripheral/psu0 <property> <value>`), wrapped by
+  `platform/scripts/qmp_inject.py`.
+- **Licensing.** `platform/driver/` and `platform/qemu/patches/` are GPL-2.0 (kernel and QEMU
+  require it); the rest of the repo stays MIT. State this in the README License section.
+
+### MB-PSU100 register map (PMBus 1.3, default address 0x58)
+
+| Cmd | Name | Format | Notes |
+|---|---|---|---|
+| 0x03 | CLEAR_FAULTS | send byte | clears STATUS_* and MFR_FAULT_LOG |
+| 0x19 | CAPABILITY | byte | 0x20 (no PEC, 100 kHz) |
+| 0x20 | VOUT_MODE | byte | linear, exponent −9 |
+| 0x46 / 0x4A | IOUT_OC_FAULT/WARN_LIMIT | LINEAR11 | default 40 A / 35 A |
+| 0x4F / 0x51 | OT_FAULT/WARN_LIMIT | LINEAR11 | default 105 °C / 90 °C |
+| 0x78 / 0x79 | STATUS_BYTE / STATUS_WORD | byte / word | standard bits |
+| 0x7B / 0x7D | STATUS_IOUT / STATUS_TEMPERATURE | byte | warn and fault bits |
+| 0x88 | READ_VIN | LINEAR11 | nominal 12.0 V |
+| 0x8B | READ_VOUT | LINEAR16 | nominal 1.0 V |
+| 0x8C | READ_IOUT | LINEAR11 | nominal 20 A |
+| 0x8D | READ_TEMPERATURE_1 | LINEAR11 | nominal 45 °C |
+| 0x96 | READ_POUT | LINEAR11 | derived: VOUT × IOUT |
+| 0x99 / 0x9A | MFR_ID / MFR_MODEL | block | "MBMC" / "MB-PSU100" |
+| 0xD0 | MFR_READ_HOTSPOT | u16, 1/128 °C | **not** LINEAR11: the driver converts it and exposes it as `temp2_input` through a `read_word_data` hook |
+| 0xD1 | MFR_FAULT_LOG | byte | last fault code (0 none, 1 OT, 2 OC, 3 VIN UV); exposed in debugfs, not hwmon |
+
+Unknown commands are NACKed; reads of write-only commands return 0xFF, as on real parts.
+QOM properties (all settable over QMP): `vin`, `vout`, `iout`, `temperature`, `hotspot`
+(milli-units), so a test can push a value over a limit and watch the STATUS bits follow.
+
+### Components and tests
+
+| Component | Where | Tests |
+|---|---|---|
+| QEMU device | `platform/qemu/patches/` | QEMU qtest (`tests/qtest/mb_psu100-test.c`, modelled on `adm1272-test.c`): every register, limits, STATUS bits, CLEAR_FAULTS; QEMU's `checkpatch.pl` |
+| Linux driver | `platform/driver/mb_psu100.c` | KUnit for the hotspot conversion and fault-code decoding (module loaded in the guest); `checkpatch.pl --strict`; `make C=1` (sparse) |
+| Image | `platform/br2-external/` | boot test: login prompt, `mb_psu100` bound, `sensors` output |
+| sensord hwmon backend | `sensord/src/hwmon.[ch]` | Unity tests against a fake sysfs tree in a temp dir (no QEMU needed), plus the existing ASan/UBSan and cppcheck runs |
+| End to end | `platform/tests/` | pytest boots QEMU, injects over QMP, asserts on sysfs (dropbear SSH, test image only) and on Redfish; then the existing conformance suite and both DMTF validators against the platform stack |
+
+sensord in hwmon mode: sensors are found by the hwmon `name` attribute, not by `hwmonN` index
+(the index is not stable). Mapping: `cpu_temp` ← the board's TMP105 (`temp1_input`);
+`psu_watts` ← `mb_psu100/power1_input`; new `psu_vin`, `psu_iout`, `psu_temp`, `psu_hotspot`.
+Sensors with no hardware (fans, until the stretch goal) report `unavailable`. Status comes from
+the hwmon alarm files (`*_crit_alarm`, `*_max_alarm`) rather than sensord's own thresholds;
+stuck detection is unchanged (it judges values only). New sensors must be added to redfishd's
+`CATALOG`; the existing contract test (issue #2) enforces this.
+
+### Planned layout
+
+```
+platform/
+├── qemu/          # QEMU_REF, patches/, build.sh (applies patches, builds qemu-system-arm)
+├── driver/        # mb_psu100.c, mb_psu100_kunit.c, Kbuild, Makefile
+├── br2-external/  # external.desc, Config.in, external.mk, configs/mini_bmc_ast2600_defconfig,
+│                  # package/{mb-psu100,sensord}/, board/mini-bmc/ (dts, rootfs-overlay, post-build.sh)
+├── scripts/       # run_qemu.sh, qmp_inject.py
+└── tests/         # end-to-end pytest suite
+```
+
+### Weekly plan
+
+| Week | Work | Done when |
+|---|---|---|
+| 5 | Buildroot `BR2_EXTERNAL` tree derived from `aspeed_ast2600evb_defconfig`; boot it on stock QEMU `ast2600-evb`; read the board's TMP105; `run_qemu.sh` | `cat /sys/class/hwmon/hwmon*/temp1_input` prints a value; boot documented step by step |
+| 6 | MB-PSU100 QEMU device + qtest, as a patch on `QEMU_REF` | qtest passes; `i2cget -y N 0x58 0x8d w` in the guest returns the LINEAR11 temperature |
+| 7 | `mb_psu100` driver: PMBus core, `read_word_data` hook for 0xD0, debugfs fault log, DT binding, KUnit | `sensors` shows VIN, VOUT, IOUT, POUT, temp1, temp2 with correct values; KUnit green |
+| 8 | Fault path: `qmp_inject.py`; alarms in sysfs | Pushing `temperature` over OT_WARN sets `temp1_max_alarm`; over OT_FAULT sets `temp1_crit_alarm` and MFR_FAULT_LOG = 1 |
+| 9 | sensord `--backend hwmon`, Buildroot package, socat bridge, Compose profile `platform` | Injecting overtemp makes the Redfish chassis report `HealthRollup: Critical` |
+| 10 | CI job `platform`: cached Buildroot output and QEMU build, boot, end-to-end suite, DMTF validators; README architecture diagram | CI green; README explains the platform stack |
+
+Stretch: a fan controller with its own (non-PMBus) hwmon driver to feed `fan1_rpm`/`fan2_rpm`
+and accept `pwm1`; a write about writing the QEMU device; send the device model upstream.
+
+### Facts checked while writing this (2026-11-30) and risks
+
+- Buildroot ships `configs/aspeed_ast2600evb_defconfig`: Bootlin ARMv7 glibc toolchain, Linux
+  6.16.7 with `aspeed_g5_defconfig` and in-tree DTS `aspeed/aspeed-ast2600-evb`, U-Boot from
+  `github.com/openbmc/u-boot` at a pinned commit, CPIO rootfs.
+- QEMU's `ast2600-evb` machine (`hw/arm/aspeed_ast2600_evb.c`) puts an EEPROM on I2C bus 7
+  (0x50) and a TMP105 on bus 8 (0x4d). QEMU's `aspeed.i2c.bus.N` index versus the DT `&i2cN`
+  label must be confirmed in Week 5 before any DT work.
+- QEMU has a PMBus device base (`include/hw/i2c/pmbus_device.h`) with models to copy from
+  (`hw/sensor/adm1272.c`, `max34451.c`, `isl_pmbus_vr.c`) and their qtests.
+- A first Buildroot build takes 30–60 minutes and several GB: build inside the WSL2 Linux
+  filesystem, not under `/mnt/c`. GitHub runners have no KVM, so ARM emulation is TCG only:
+  allow minutes for boot in CI timeouts, and cache the Buildroot output keyed on the defconfig
+  and external tree.
+- How the board DTS adds the MB-PSU100 node (custom DTS that `#include`s the in-tree one, or a
+  kernel patch via `BR2_GLOBAL_PATCH_DIR`) is decided in Week 7.
+
 ## Conventions
 
 - Develop and test on Linux (WSL2 or a container), not native Windows.
@@ -309,6 +439,12 @@ includes the event, so a push cannot cancel the nightly dispatch.
 - [x] **Week 2** — `redfishd` MVP endpoints, pytest suite, schema validation, Docker Compose, CI → **MVP done**
 - [x] **Week 3** — firmware update + rollback (UpdateService, TaskService, A/B slots), fault-injection tests (stuck detection, issue #4), DMTF Redfish Service Validator in CI
 - [x] **Week 4 (stretch)** — nightly regression run scheduled by Coworkify; failed-log triage via a Codoctopus agent step (live: green run and refused dispatch; the red path with the model has only run against fake GitHub and model)
+- [ ] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
+- [ ] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU, with qtest
+- [ ] **Week 7** — platform: `mb_psu100` Linux PMBus driver, DT binding, KUnit
+- [ ] **Week 8** — platform: fault injection over QMP, hwmon alarms
+- [ ] **Week 9** — platform: `sensord --backend hwmon` in the guest, bridged to redfishd; faults reach Redfish
+- [ ] **Week 10** — platform: CI job that boots QEMU and runs the end-to-end suite and DMTF validators
 
 ## References
 
