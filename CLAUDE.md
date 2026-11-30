@@ -321,10 +321,14 @@ Redfish client
 - **The driver is an out-of-tree module**, built by a Buildroot `BR2_EXTERNAL` package, bound
   through the device tree. Debug fallback without DT:
   `echo mb_psu100 0x58 > /sys/bus/i2c/devices/i2c-N/new_device`.
-- **redfishd stays on the host.** FastAPI in a Buildroot image is heavy and not the point.
-  `sensord` and `redfishd` stay unchanged on their socket protocol; two `socat` processes carry it
-  (guest: `TCP-LISTEN:7000,fork UNIX-CONNECT:/run/sensord.sock`; host: the reverse, into the
-  Compose volume). No auth on that TCP hop: it is bound to `127.0.0.1` through QEMU's `hostfwd`.
+- **redfishd stays out of the guest.** FastAPI in a Buildroot image is heavy and not the point.
+  `sensord` and `redfishd` stay unchanged on their socket protocol; two `socat` processes carry it.
+  In the guest: `TCP-LISTEN:7000,fork UNIX-CONNECT:/run/sensord.sock`. Outside, both QEMU and the
+  other socat are Compose services in a `platform` profile: `qemu` (port 7000 forwarded with
+  `hostfwd` to its own loopback) and `sensord-bridge` (`network_mode: service:qemu`, so it reaches
+  that loopback; it shares the sensord socket volume with redfishd). A socat run directly on the
+  host could not easily reach the socket inside the named volume, and nothing is published on the
+  host network. No auth on the TCP hop: it never leaves the `qemu` service's network namespace.
 - **Fault injection moves to QEMU.** In hwmon mode `sensord` cannot change hardware;
   `inject_fault` returns `unsupported_in_hwmon_mode`. Faults are set on the device model through
   QMP (`qom-set /machine/peripheral/psu0 <property> <value>`), wrapped by
@@ -349,10 +353,20 @@ Redfish client
 | 0x8D | READ_TEMPERATURE_1 | LINEAR11 | nominal 45 °C |
 | 0x96 | READ_POUT | LINEAR11 | derived: VOUT × IOUT |
 | 0x99 / 0x9A | MFR_ID / MFR_MODEL | block | "MBMC" / "MB-PSU100" |
-| 0xD0 | MFR_READ_HOTSPOT | u16, 1/128 °C | **not** LINEAR11: the driver converts it and exposes it as `temp2_input` through a `read_word_data` hook |
+| 0xD0 | MFR_READ_HOTSPOT | u16, 1/128 °C | **not** LINEAR11; exposed as `temp2_input` (see below) |
 | 0xD1 | MFR_FAULT_LOG | byte | last fault code (0 none, 1 OT, 2 OC, 3 VIN UV); exposed in debugfs, not hwmon |
 
 Unknown commands are NACKed; reads of write-only commands return 0xFF, as on real parts.
+
+How the driver exposes 0xD0: the PMBus core's `read_word_data` hook returns a **raw register
+word**, which the core then decodes with the format of that sensor class (LINEAR11 for
+temperature on this chip). So the driver sets `PMBUS_HAVE_TEMP2`, intercepts
+`PMBUS_READ_TEMPERATURE_2` (0x8E) in the hook, reads 0xD0 and **re-encodes the value as
+LINEAR11** before returning it; it does not return millidegrees. KUnit tests that encoding
+(round trip, rounding, negative values, the u16 range). Caveat checked in Linux 6.16
+`pmbus_core.c`: temp2's limit attributes use the same `OT_*_LIMIT` registers and the same
+`STATUS_TEMPERATURE` bits as temp1, so `temp2_*_alarm` would only mirror temp1. Week 7 decides
+between documenting that and hiding temp2's limits; fault tests use temp1.
 QOM properties (all settable over QMP): `vin`, `vout`, `iout`, `temperature`, `hotspot`
 (milli-units), so a test can push a value over a limit and watch the STATUS bits follow.
 
@@ -406,8 +420,13 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
   6.16.7 with `aspeed_g5_defconfig` and in-tree DTS `aspeed/aspeed-ast2600-evb`, U-Boot from
   `github.com/openbmc/u-boot` at a pinned commit, CPIO rootfs.
 - QEMU's `ast2600-evb` machine (`hw/arm/aspeed_ast2600_evb.c`) puts an EEPROM on I2C bus 7
-  (0x50) and a TMP105 on bus 8 (0x4d). QEMU's `aspeed.i2c.bus.N` index versus the DT `&i2cN`
-  label must be confirmed in Week 5 before any DT work.
+  (0x50) and a TMP105 on bus 8 (0x4d). Linux 6.16's `aspeed-ast2600-evb.dts` has matching nodes:
+  `national,lm75` at 0x4d under `&i2c8`, `atmel,24c08` at 0x50 and `adi,adt7490` at 0x2e under
+  `&i2c7` (QEMU does not model the ADT7490, so expect that probe to fail harmlessly).
+  `aspeed_g5_defconfig` has `SENSORS_LM75=y`, `PMBUS=y`, `I2C_CHARDEV=y`. So QEMU bus N should
+  be DT `&i2cN` and the TMP105 should bind with no DT change; Week 5 confirms it on a booted
+  image, with `new_device` as the fallback. The image needs `i2c-tools` and `lm-sensors`
+  (`BR2_PACKAGE_I2C_TOOLS`, `BR2_PACKAGE_LM_SENSORS`) for `i2cget` and `sensors`.
 - QEMU has a PMBus device base (`include/hw/i2c/pmbus_device.h`) with models to copy from
   (`hw/sensor/adm1272.c`, `max34451.c`, `isl_pmbus_vr.c`) and their qtests.
 - A first Buildroot build takes 30–60 minutes and several GB: build inside the WSL2 Linux
