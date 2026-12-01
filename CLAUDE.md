@@ -380,6 +380,7 @@ Redfish client
 | 0x4F / 0x51 | OT_FAULT/WARN_LIMIT | LINEAR11 | default 105 °C / 90 °C |
 | 0x78 / 0x79 | STATUS_BYTE / STATUS_WORD | byte / word | standard bits |
 | 0x7B / 0x7D | STATUS_IOUT / STATUS_TEMPERATURE | byte | warn and fault bits |
+| 0x7E | STATUS_CML | byte | bit 7: invalid or unsupported command |
 | 0x88 | READ_VIN | LINEAR11 | nominal 12.0 V |
 | 0x8B | READ_VOUT | LINEAR16 | nominal 1.0 V |
 | 0x8C | READ_IOUT | LINEAR11 | nominal 20 A |
@@ -389,7 +390,12 @@ Redfish client
 | 0xD0 | MFR_READ_HOTSPOT | u16, 1/128 °C | **not** LINEAR11; exposed as `temp2_input` (see below) |
 | 0xD1 | MFR_FAULT_LOG | byte | last fault code (0 none, 1 OT, 2 OC, 3 VIN UV); exposed in debugfs, not hwmon |
 
-Unknown commands are NACKed; reads of write-only commands return 0xFF, as on real parts.
+Unknown commands are ACKed, not NACKed: QEMU's SMBus layer (`smbus_i2c_send` in
+`hw/i2c/smbus_slave.c`) ACKs every byte, and a read has no NACK from the device anyway. So an
+unknown command sets `STATUS_CML` bit 7 (`PB_CML_FAULT_INVALID_CMD`) and the CML bit of
+`STATUS_WORD`, as many real parts do, and a read of it returns 0xFF; reads of write-only
+commands return 0xFF too. The framework's `pmbus_cml_error()` is static, so the device sets the
+bits itself. CLEAR_FAULTS clears them.
 
 How the driver exposes 0xD0: the PMBus core's `read_word_data` hook returns a **raw register
 word**, which the core then decodes with the format of that sensor class (LINEAR11 for
