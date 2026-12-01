@@ -1,0 +1,4 @@
+# The QEMU release platform/qemu/build.sh builds; the commit guards against a moved tag.
+# Week 5 runs it unpatched; from Week 6, platform/qemu/patches/ adds the MB-PSU100 device.
+QEMU_TAG=v11.1.3
+QEMU_COMMIT=005c61c0ef6f6ae615283440b4bb7be51b2c6ddd

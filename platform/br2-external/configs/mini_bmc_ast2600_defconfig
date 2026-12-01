@@ -1,0 +1,27 @@
+# Derived from Buildroot 2026.08.2's aspeed_ast2600evb_defconfig. Differences, all deliberate:
+# - No U-Boot and no flash image: QEMU loads zImage, rootfs.cpio and the DTB directly
+#   (platform/scripts/run_qemu.sh). Fewer parts to build; the bootloader is not what we study.
+# - i2c-tools and lm-sensors, for i2cget and sensors (i2c-tools needs BUSYBOX_SHOW_OTHERS).
+# - BR2_JLEVEL=4: the WSL build machine has 5 GB of RAM.
+# - Uncompressed cpio, our hostname, root without a password (a test image: tests log in).
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_JLEVEL=4
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_ARMV7_EABIHF_GLIBC_STABLE=y
+BR2_GLOBAL_PATCH_DIR="board/aspeed/ast2600-evb/patches"
+BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
+BR2_TARGET_GENERIC_HOSTNAME="mini-bmc"
+BR2_TARGET_GENERIC_ISSUE="mini-bmc on QEMU ast2600-evb"
+BR2_SYSTEM_DHCP="eth0"
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.16.7"
+BR2_LINUX_KERNEL_DEFCONFIG="aspeed_g5"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="aspeed/aspeed-ast2600-evb"
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+BR2_PACKAGE_I2C_TOOLS=y
+BR2_PACKAGE_LM_SENSORS=y
+BR2_TARGET_ROOTFS_CPIO=y

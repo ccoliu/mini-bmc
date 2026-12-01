@@ -1,0 +1,2 @@
+# Packages of this BR2_EXTERNAL tree. Week 7 adds mb-psu100 (the driver), Week 9 sensord:
+#   source "$BR2_EXTERNAL_MINI_BMC_PATH/package/<name>/Config.in"

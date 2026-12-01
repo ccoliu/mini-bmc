@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Boots the guest on QEMU's ast2600-evb, serial console on this terminal (Ctrl-A X quits).
+#   QEMU (default: the platform/qemu/build.sh build), IMAGES (default: the Buildroot output).
+#   Extra arguments go to QEMU, e.g. `-s -S` to wait for gdb.
+set -euo pipefail
+
+CACHE=${PLATFORM_CACHE:-$HOME/.cache/mini-bmc-platform}
+QEMU=${QEMU:-$CACHE/qemu/bin/qemu-system-arm}
+IMAGES=${IMAGES:-$CACHE/buildroot-output/images}
+
+for file in "$QEMU" "$IMAGES/zImage" "$IMAGES/rootfs.cpio" "$IMAGES/aspeed-ast2600-evb.dtb"; do
+    if [[ ! -e $file ]]; then
+        echo "missing $file: run platform/qemu/build.sh and platform/scripts/build_image.sh" >&2
+        exit 1
+    fi
+done
+
+# No -append: the kernel takes "console=ttyS4,115200n8" from the DTB's /chosen/bootargs, and
+# QEMU puts its first serial port on UART5 (ttyS4) for this machine.
+exec "$QEMU" -M ast2600-evb -nographic \
+    -kernel "$IMAGES/zImage" -initrd "$IMAGES/rootfs.cpio" -dtb "$IMAGES/aspeed-ast2600-evb.dtb" \
+    "$@"
