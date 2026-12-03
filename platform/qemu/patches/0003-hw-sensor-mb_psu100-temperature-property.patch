@@ -1,0 +1,80 @@
+From 13eaaf11455fb2e3414c732091763d813676d2cf Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Wed, 2 Dec 2026 22:18:21 +0800
+Subject: [PATCH 3/5] hw/sensor/mb_psu100: temperature property
+
+LINEAR11 decoder and a QOM "temperature" property in millidegrees
+Celsius (int32), stored as the raw READ_TEMPERATURE_1 word.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index cf6b484..0d85855 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -39,6 +39,20 @@ static uint16_t mb_psu100_milli_to_linear11(int32_t milli)
+     return (uint16_t)((masked_n << 11) | (y & 0x7FF));
+ }
+ 
++static int32_t mb_psu100_linear11_to_milli(uint16_t linear)
++{
++    int32_t y = linear & 0x7FF;
++    if ((y >> 10) & 1) {
++        y -= (1 << 11);
++    }
++
++    int32_t n = linear >> 11;
++    if ((n >> 4) & 1) {
++        n -= (1 << 5);
++    }
++    return (n < 0) ? y * 1000 / (1 << -n) : y * 1000 * (1 << n);
++}
++
+ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+ {
+     PMBusDevice *pmdev = PMBUS_DEVICE(obj);
+@@ -87,11 +101,37 @@ static int mb_psu100_write_data(PMBusDevice *pmdev, const uint8_t *buf
+     return 0;
+ }
+ 
++static void mb_psu100_get(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    int32_t value;
++
++    value = mb_psu100_linear11_to_milli(*(uint16_t *)opaque);
++
++    visit_type_int32(v, name, &value, errp);
++}
++
++static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    uint16_t *internal = opaque;
++    int32_t value;
++
++    if (!visit_type_int32(v, name, &value, errp)) {
++        return;
++    }
++
++    *internal = mb_psu100_milli_to_linear11(value);
++}
++
+ static void mb_psu100_init(Object *obj)
+ {
+     PMBusDevice *pmdev = PMBUS_DEVICE(obj);
+ 
+     pmbus_page_config(pmdev, 0, PB_HAS_MFR_INFO | PB_HAS_TEMPERATURE);
++    object_property_add(obj, "temperature", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_temperature_1);
+ }
+ 
+ static void mb_psu100_class_init(ObjectClass *klass, const void *data)
+-- 
+2.34.1
+
