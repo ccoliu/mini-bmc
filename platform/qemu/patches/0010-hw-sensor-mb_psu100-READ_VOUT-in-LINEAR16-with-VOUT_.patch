@@ -1,0 +1,130 @@
+From 9a62fcb2290016208c49af0a43e4f7cffe5ed304 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Sat, 5 Dec 2026 21:57:14 +0800
+Subject: [PATCH 10/13] hw/sensor/mb_psu100: READ_VOUT in LINEAR16 with
+ VOUT_MODE
+
+VOUT_MODE reports linear mode with exponent -9 (0x17), and READ_VOUT
+holds only the unsigned 16-bit mantissa: 1.0 V at reset, 1/512 V steps,
+up to about 128 V. The "vout" QOM property has its own getter and
+setter, since the exponent comes from VOUT_MODE (sign-extended through
+the LINEAR11 exponent helper) rather than from the register word.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 57 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 56 insertions(+), 1 deletion(-)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index e03a91f..12b3a85 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -20,6 +20,7 @@
+ #define MB_PSU100_TEMP_EXP (-2)
+ #define MB_PSU100_VIN_EXP  (-5)
+ #define MB_PSU100_IOUT_EXP (-4)
++#define MB_PSU100_VOUT_EXP (-9)
+ 
+ 
+ typedef struct MB_PSU100State {
+@@ -61,6 +62,18 @@ static int32_t mb_psu100_linear11_to_milli(uint16_t linear)
+     return (n < 0) ? y * 1000 / (1 << -n) : y * 1000 * (1 << n);
+ }
+ 
++static uint16_t mb_psu100_milli_to_linear16_y(int32_t milli, int8_t exp)
++{
++    uint16_t y = milli * (1 << -exp) / 1000;
++
++    return y;
++}
++
++static int32_t mb_psu100_linear16_to_milli(uint16_t y, int8_t exp)
++{
++    return (exp < 0) ? y * 1000 / (1 << -exp) : y * 1000 * (1 << exp);
++}
++
+ static void mb_psu100_check_limits(PMBusDevice *pmdev)
+ {
+     PMBusPage *page = &pmdev->pages[0];
+@@ -116,6 +129,9 @@ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+             mb_psu100_milli_to_linear11(40000, MB_PSU100_IOUT_EXP);
+     page->iout_oc_warn_limit =
+             mb_psu100_milli_to_linear11(35000, MB_PSU100_IOUT_EXP);
++    page->vout_mode = MB_PSU100_VOUT_EXP & 0x1F;
++    page->read_vout =
++            mb_psu100_milli_to_linear16_y(1000, MB_PSU100_VOUT_EXP);
+ }
+ 
+ static void mb_psu100_cml_error(PMBusDevice *pmdev)
+@@ -174,6 +190,19 @@ static void mb_psu100_get(Object *obj, Visitor *v, const char *name,
+     visit_type_int32(v, name, &value, errp);
+ }
+ 
++static void mb_psu100_get_vout(Object *obj, Visitor *v,
++    const char *name, void *opaque, Error **errp)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++
++    int8_t exp = mb_psu100_linear11_exp(pmdev->pages[0].vout_mode << 11);
++    int32_t value;
++
++    value = mb_psu100_linear16_to_milli(*(uint16_t *)opaque, exp);
++
++    visit_type_int32(v, name, &value, errp);
++}
++
+ static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
+     void *opaque, Error **errp)
+ {
+@@ -194,13 +223,35 @@ static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
+     mb_psu100_check_limits(pmdev);
+ }
+ 
++static void mb_psu100_set_vout(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    uint16_t *internal = opaque;
++    int8_t exp = mb_psu100_linear11_exp(pmdev->pages[0].vout_mode << 11);
++    int32_t value;
++
++    if (!visit_type_int32(v, name, &value, errp)) {
++        return;
++    }
++
++    /*
++     * LINEAR16: the register holds only the mantissa; the exponent
++     * comes from VOUT_MODE.
++     */
++    *internal = mb_psu100_milli_to_linear16_y(value, exp);
++    mb_psu100_check_limits(pmdev);
++}
++
+ static void mb_psu100_init(Object *obj)
+ {
+     PMBusDevice *pmdev = PMBUS_DEVICE(obj);
+     uint64_t flags =   PB_HAS_MFR_INFO
+                      | PB_HAS_TEMPERATURE
+                      | PB_HAS_VIN
+-                     | PB_HAS_IOUT;
++                     | PB_HAS_IOUT
++                     | PB_HAS_VOUT
++                     | PB_HAS_VOUT_MODE;
+ 
+     pmbus_page_config(pmdev, 0, flags);
+     object_property_add(obj, "temperature", "int32",
+@@ -211,6 +262,10 @@ static void mb_psu100_init(Object *obj)
+         mb_psu100_get, mb_psu100_set, NULL,
+         &pmdev->pages[0].read_vin);
+ 
++    object_property_add(obj, "vout", "int32",
++        mb_psu100_get_vout, mb_psu100_set_vout, NULL,
++        &pmdev->pages[0].read_vout);
++
+     object_property_add(obj, "iout", "int32",
+         mb_psu100_get, mb_psu100_set, NULL,
+         &pmdev->pages[0].read_iout);
+-- 
+2.34.1
+

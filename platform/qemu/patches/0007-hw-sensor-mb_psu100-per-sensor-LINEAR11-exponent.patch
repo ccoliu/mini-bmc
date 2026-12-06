@@ -1,0 +1,113 @@
+From 449682f94096e91f5734fd21fab8d4e179c9dae9 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Fri, 4 Dec 2026 21:40:35 +0800
+Subject: [PATCH 07/13] hw/sensor/mb_psu100: per-sensor LINEAR11 exponent
+
+The encoder takes the exponent as a parameter instead of the fixed
+temperature one, and the exponent decoding moves into its own helper.
+The QOM setter keeps the exponent already in the register, which
+exit_reset sets per sensor and the host cannot change (READ_* are
+read-only), so properties for other sensors can share the setter.
+Exponents for VIN (-5) and IOUT (-4) are defined for the next patch.
+No behaviour change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 43 ++++++++++++++++++++++++++++++-------------
+ 1 file changed, 30 insertions(+), 13 deletions(-)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index 5103e0f..2510664 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -18,24 +18,35 @@
+ #define TYPE_MB_PSU100 "mb-psu100"
+ #define MB_PSU100(obj) OBJECT_CHECK(MB_PSU100State, (obj), TYPE_MB_PSU100)
+ #define MB_PSU100_TEMP_EXP (-2)
++#define MB_PSU100_VIN_EXP  (-5)
++#define MB_PSU100_IOUT_EXP (-4)
+ 
+ 
+ typedef struct MB_PSU100State {
+     PMBusDevice parent;
+ } MB_PSU100State;
+ 
+-static uint16_t mb_psu100_milli_to_linear11(int32_t milli)
++static int mb_psu100_linear11_exp(uint16_t linear)
++{
++    int32_t n = linear >> 11;
++    if ((n >> 4) & 1) {
++        n -= (1 << 5);
++    }
++    return n;
++}
++
++static uint16_t mb_psu100_milli_to_linear11(int32_t milli, int8_t exp)
+ {
+     /*
+      *   milli = Y * 2^N  =>  Y = milli * 2^(-N)
+      */
+-    int32_t y = milli * (1 << -MB_PSU100_TEMP_EXP) / 1000;
++    int32_t y = milli * (1 << -exp) / 1000;
+ 
+     /*
+      *   y is masked by 0x7FF (2^11),
+-     *   N = -2 has to turn into unsigned int, then concat
++     *   N has to turn into unsigned int, then concat
+      */
+-    uint16_t masked_n = MB_PSU100_TEMP_EXP & 0x1F;
++    uint16_t masked_n = exp & 0x1F;
+     return (uint16_t)((masked_n << 11) | (y & 0x7FF));
+ }
+ 
+@@ -46,10 +57,7 @@ static int32_t mb_psu100_linear11_to_milli(uint16_t linear)
+         y -= (1 << 11);
+     }
+ 
+-    int32_t n = linear >> 11;
+-    if ((n >> 4) & 1) {
+-        n -= (1 << 5);
+-    }
++    int32_t n = mb_psu100_linear11_exp(linear);
+     return (n < 0) ? y * 1000 / (1 << -n) : y * 1000 * (1 << n);
+ }
+ 
+@@ -74,12 +82,16 @@ static void mb_psu100_check_limits(PMBusDevice *pmdev)
+ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+ {
+     PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    PMBusPage *page = &pmdev->pages[0];
+ 
+     pmdev->capability = 0x20;
+-    pmdev->pages[0].mfr_id = "MBMC";
+-    pmdev->pages[0].read_temperature_1 = mb_psu100_milli_to_linear11(45000);
+-    pmdev->pages[0].ot_fault_limit = mb_psu100_milli_to_linear11(105000);
+-    pmdev->pages[0].ot_warn_limit = mb_psu100_milli_to_linear11(90000);
++    page->mfr_id = "MBMC";
++    page->read_temperature_1 =
++            mb_psu100_milli_to_linear11(45000, MB_PSU100_TEMP_EXP);
++    page->ot_fault_limit =
++            mb_psu100_milli_to_linear11(105000, MB_PSU100_TEMP_EXP);
++    page->ot_warn_limit =
++            mb_psu100_milli_to_linear11(90000, MB_PSU100_TEMP_EXP);
+ }
+ 
+ static void mb_psu100_cml_error(PMBusDevice *pmdev)
+@@ -149,7 +161,12 @@ static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
+         return;
+     }
+ 
+-    *internal = mb_psu100_milli_to_linear11(value);
++    /*
++     * Keep the exponent already in the register: exit_reset sets it per
++     * sensor, and READ_* registers are read-only for the host.
++     */
++    int n = mb_psu100_linear11_exp(*internal);
++    *internal = mb_psu100_milli_to_linear11(value, n);
+     mb_psu100_check_limits(pmdev);
+ }
+ 
+-- 
+2.34.1
+

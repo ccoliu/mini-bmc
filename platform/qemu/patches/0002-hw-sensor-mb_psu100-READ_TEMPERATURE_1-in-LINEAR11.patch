@@ -1,7 +1,7 @@
 From 9204961922db828e4fad9beb6c13f9d1eaeda5f6 Mon Sep 17 00:00:00 2001
 From: ccoliu <frgnd5433@hotmail.com.tw>
 Date: Tue, 1 Dec 2026 21:53:21 +0800
-Subject: [PATCH 2/5] hw/sensor/mb_psu100: READ_TEMPERATURE_1 in LINEAR11
+Subject: [PATCH 02/13] hw/sensor/mb_psu100: READ_TEMPERATURE_1 in LINEAR11
 
 Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
 ---

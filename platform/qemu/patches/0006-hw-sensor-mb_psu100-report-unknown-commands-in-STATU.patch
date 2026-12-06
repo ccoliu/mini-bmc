@@ -1,0 +1,61 @@
+From 8a8216fff95c96d91630fe2e01c927e6ab7468f0 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Fri, 4 Dec 2026 20:59:37 +0800
+Subject: [PATCH 06/13] hw/sensor/mb_psu100: report unknown commands in
+ STATUS_CML
+
+SMBus cannot NACK here (smbus_i2c_send() ACKs every byte), so an
+unknown command is ACKed and flagged instead: STATUS_CML bit 7
+(invalid or unsupported command) and the CML bit of STATUS_WORD.
+A read returns PMBUS_ERR_BYTE. CLEAR_FAULTS clears both.
+
+pmbus_cml_error() is static, and it ORs the command code
+PMBUS_STATUS_CML (0x7E) into STATUS_WORD instead of the PB_STATUS_CML
+bit, which would also raise the TEMPERATURE, IOUT, VOUT and other
+bits; the device sets PB_STATUS_CML itself.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index 6026c72..5103e0f 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -82,6 +82,12 @@ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+     pmdev->pages[0].ot_warn_limit = mb_psu100_milli_to_linear11(90000);
+ }
+ 
++static void mb_psu100_cml_error(PMBusDevice *pmdev)
++{
++    pmdev->pages[0].status_word |= PB_STATUS_CML;
++    pmdev->pages[0].status_cml |= PB_CML_FAULT_INVALID_CMD;
++}
++
+ static uint8_t mb_psu100_read_byte(PMBusDevice *pmdev)
+ {
+ 
+@@ -90,8 +96,8 @@ static uint8_t mb_psu100_read_byte(PMBusDevice *pmdev)
+         qemu_log_mask(LOG_GUEST_ERROR,
+                     "%s: reading from unsupported register: 0x%02x\n",
+                     __func__, pmdev->code);
+-        return 0xff;
+-        break;
++        mb_psu100_cml_error(pmdev);
++        return PMBUS_ERR_BYTE;
+     }
+ 
+     return 0;
+@@ -116,6 +122,7 @@ static int mb_psu100_write_data(PMBusDevice *pmdev, const uint8_t *buf
+         qemu_log_mask(LOG_GUEST_ERROR,
+         "%s: writing to unsupported register: 0x%02x\n",
+         __func__, pmdev->code);
++        mb_psu100_cml_error(pmdev);
+         break;
+     }
+     return 0;
+-- 
+2.34.1
+

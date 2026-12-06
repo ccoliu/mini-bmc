@@ -1,7 +1,7 @@
 From b1dd6da60dc84511f216c428094dca7d36914388 Mon Sep 17 00:00:00 2001
 From: ccoliu <frgnd5433@hotmail.com.tw>
 Date: Thu, 3 Dec 2026 20:40:02 +0800
-Subject: [PATCH 4/5] hw/i2c/pmbus_device: let a device override
+Subject: [PATCH 04/13] hw/i2c/pmbus_device: let a device override
  pmbus_check_limits
 
 pmbus_check_limits() compares raw register words, which is only

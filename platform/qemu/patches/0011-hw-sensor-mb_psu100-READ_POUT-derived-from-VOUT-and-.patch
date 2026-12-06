@@ -1,0 +1,87 @@
+From a1e7b368e9804b38af89ccb51c0f440de40c5a92 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Sun, 6 Dec 2026 16:31:27 +0800
+Subject: [PATCH 11/13] hw/sensor/mb_psu100: READ_POUT derived from VOUT and
+ IOUT
+
+READ_POUT is VOUT x IOUT, recomputed at reset and whenever the vout,
+iout (or any LINEAR11) property is set; the host cannot write READ_*,
+so those are the only places the inputs change. The product of mV and
+mA is taken in 64 bits (128 V x 64 A overflows int32) and scaled to mW.
+LINEAR11 exponent -1: 0.5 W steps, up to 511.5 W, which covers 12 V x
+40 A.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index 12b3a85..d07741a 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -21,7 +21,7 @@
+ #define MB_PSU100_VIN_EXP  (-5)
+ #define MB_PSU100_IOUT_EXP (-4)
+ #define MB_PSU100_VOUT_EXP (-9)
+-
++#define MB_PSU100_POUT_EXP (-1)
+ 
+ typedef struct MB_PSU100State {
+     PMBusDevice parent;
+@@ -74,6 +74,17 @@ static int32_t mb_psu100_linear16_to_milli(uint16_t y, int8_t exp)
+     return (exp < 0) ? y * 1000 / (1 << -exp) : y * 1000 * (1 << exp);
+ }
+ 
++static void mb_psu100_update_pout(PMBusDevice *pmdev)
++{
++    PMBusPage *page = &pmdev->pages[0];
++    int32_t vout = mb_psu100_linear16_to_milli(page->read_vout,
++        mb_psu100_linear11_exp(page->vout_mode << 11));
++    int32_t iout = mb_psu100_linear11_to_milli(page->read_iout);
++
++    page->read_pout = mb_psu100_milli_to_linear11((int64_t)vout * iout / 1000,
++                      MB_PSU100_POUT_EXP);
++}
++
+ static void mb_psu100_check_limits(PMBusDevice *pmdev)
+ {
+     PMBusPage *page = &pmdev->pages[0];
+@@ -132,6 +143,7 @@ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+     page->vout_mode = MB_PSU100_VOUT_EXP & 0x1F;
+     page->read_vout =
+             mb_psu100_milli_to_linear16_y(1000, MB_PSU100_VOUT_EXP);
++    mb_psu100_update_pout(pmdev);
+ }
+ 
+ static void mb_psu100_cml_error(PMBusDevice *pmdev)
+@@ -220,6 +232,7 @@ static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
+      */
+     int n = mb_psu100_linear11_exp(*internal);
+     *internal = mb_psu100_milli_to_linear11(value, n);
++    mb_psu100_update_pout(pmdev);
+     mb_psu100_check_limits(pmdev);
+ }
+ 
+@@ -240,6 +253,7 @@ static void mb_psu100_set_vout(Object *obj, Visitor *v, const char *name,
+      * comes from VOUT_MODE.
+      */
+     *internal = mb_psu100_milli_to_linear16_y(value, exp);
++    mb_psu100_update_pout(pmdev);
+     mb_psu100_check_limits(pmdev);
+ }
+ 
+@@ -251,7 +265,8 @@ static void mb_psu100_init(Object *obj)
+                      | PB_HAS_VIN
+                      | PB_HAS_IOUT
+                      | PB_HAS_VOUT
+-                     | PB_HAS_VOUT_MODE;
++                     | PB_HAS_VOUT_MODE
++                     | PB_HAS_POUT;
+ 
+     pmbus_page_config(pmdev, 0, flags);
+     object_property_add(obj, "temperature", "int32",
+-- 
+2.34.1
+

@@ -1,0 +1,59 @@
+From 58936b28597756bfb347d5f6e052cb99c6656a63 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Sat, 5 Dec 2026 20:55:04 +0800
+Subject: [PATCH 08/13] hw/sensor/mb_psu100: READ_VIN and READ_IOUT
+
+READ_VIN (12 V at reset, LINEAR11 exponent -5: 1/32 V steps, up to
+about 32 V) and READ_IOUT (20 A, exponent -4: 1/16 A steps, up to
+about 64 A, room above the 40 A OC fault limit). QOM properties "vin"
+and "iout" in milli-units share the temperature getter and setter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/mb_psu100.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+index 2510664..3baee8e 100644
+--- a/hw/sensor/mb_psu100.c
++++ b/hw/sensor/mb_psu100.c
+@@ -92,6 +92,10 @@ static void mb_psu100_exit_reset(Object *obj, ResetType type)
+             mb_psu100_milli_to_linear11(105000, MB_PSU100_TEMP_EXP);
+     page->ot_warn_limit =
+             mb_psu100_milli_to_linear11(90000, MB_PSU100_TEMP_EXP);
++    page->read_vin =
++            mb_psu100_milli_to_linear11(12000, MB_PSU100_VIN_EXP);
++    page->read_iout =
++            mb_psu100_milli_to_linear11(20000, MB_PSU100_IOUT_EXP);
+ }
+ 
+ static void mb_psu100_cml_error(PMBusDevice *pmdev)
+@@ -173,11 +177,23 @@ static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
+ static void mb_psu100_init(Object *obj)
+ {
+     PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    uint64_t flags =   PB_HAS_MFR_INFO
++                     | PB_HAS_TEMPERATURE
++                     | PB_HAS_VIN
++                     | PB_HAS_IOUT;
+ 
+-    pmbus_page_config(pmdev, 0, PB_HAS_MFR_INFO | PB_HAS_TEMPERATURE);
++    pmbus_page_config(pmdev, 0, flags);
+     object_property_add(obj, "temperature", "int32",
+         mb_psu100_get, mb_psu100_set, NULL,
+         &pmdev->pages[0].read_temperature_1);
++
++    object_property_add(obj, "vin", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_vin);
++
++    object_property_add(obj, "iout", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_iout);
+ }
+ 
+ static void mb_psu100_class_init(ObjectClass *klass, const void *data)
+-- 
+2.34.1
+
