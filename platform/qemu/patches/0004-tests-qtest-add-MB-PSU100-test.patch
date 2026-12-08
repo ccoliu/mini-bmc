@@ -1,0 +1,439 @@
+From e23212ea1b46bae53fed137224abe6e3d018742d Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Tue, 8 Dec 2026 21:46:07 +0800
+Subject: [PATCH 4/4] tests/qtest: add MB-PSU100 test
+
+qos test on the imx25-pdk I2C bus: reset values of every register,
+QMP-set readings read back over I2C, the three limit pairs (warning,
+fault, latching, one-byte CLEAR_FAULTS, STATUS_BYTE bits on faults
+only), limits written with other exponents (fails without the
+check_limits hook), the first-fault log, unknown commands (STATUS_WORD
+must equal exactly the CML bit) and the read-only VOUT_MODE. Expected
+words are written out by hand, not computed with the device's encoder.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ tests/qtest/mb_psu100-test.c | 397 +++++++++++++++++++++++++++++++++++
+ tests/qtest/meson.build      |   1 +
+ 2 files changed, 398 insertions(+)
+ create mode 100644 tests/qtest/mb_psu100-test.c
+
+diff --git a/tests/qtest/mb_psu100-test.c b/tests/qtest/mb_psu100-test.c
+new file mode 100644
+index 0000000..07b42da
+--- /dev/null
++++ b/tests/qtest/mb_psu100-test.c
+@@ -0,0 +1,397 @@
++/*
++ * QTest for the MB-PSU100 PMBus power supply model
++ *
++ * Copyright (c) 2026 ccoliu
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "hw/i2c/pmbus_device.h"
++#include "libqtest-single.h"
++#include "libqos/qgraph.h"
++#include "libqos/i2c.h"
++#include "qobject/qdict.h"
++#include "qobject/qnum.h"
++#include "qemu/bitops.h"
++
++#define TEST_ID "mb-psu100-test"
++#define TEST_ADDR (0x58)
++
++#define MB_PSU100_MFR_READ_HOTSPOT 0xD0
++#define MB_PSU100_MFR_FAULT_LOG 0xD1
++/* Neither a standard PMBus command nor implemented by the device */
++#define MB_PSU100_UNKNOWN_CMD 0xD5
++
++#define MB_PSU100_FAULT_OT 1
++#define MB_PSU100_FAULT_OC 2
++#define MB_PSU100_FAULT_VIN_UV 3
++
++/* PMBus commands are little endian vs i2c_set16 in i2c.h which is big endian */
++static uint16_t mb_psu100_i2c_get16(QI2CDevice *i2cdev, uint8_t reg)
++{
++    uint8_t resp[2];
++    i2c_read_block(i2cdev, reg, resp, sizeof(resp));
++    return (resp[1] << 8) | resp[0];
++}
++
++/* PMBus commands are little endian vs i2c_set16 in i2c.h which is big endian */
++static void mb_psu100_i2c_set16(QI2CDevice *i2cdev, uint8_t reg, uint16_t value)
++{
++    uint8_t data[2];
++
++    data[0] = value & 255;
++    data[1] = value >> 8;
++    i2c_write_block(i2cdev, reg, data, sizeof(data));
++}
++
++static void mb_psu100_clear_faults(QI2CDevice *i2cdev)
++{
++    uint8_t cmd = PMBUS_CLEAR_FAULTS;
++
++    qi2c_send(i2cdev, &cmd, 1);
++}
++
++
++static int32_t qmp_mb_psu100_get(const char *id, const char *property)
++{
++    QDict *response;
++    int64_t ret;
++
++    response = qmp("{ 'execute': 'qom-get', 'arguments': { 'path': %s, "
++                   "'property': %s } }", id, property);
++    g_assert(qdict_haskey(response, "return"));
++    ret = qnum_get_int(qobject_to(QNum, qdict_get(response, "return")));
++    qobject_unref(response);
++    return ret;
++}
++
++
++static void qmp_mb_psu100_set(const char *id,
++                            const char *property,
++                            int32_t value)
++{
++    QDict *response;
++
++    response = qmp("{ 'execute': 'qom-set', 'arguments': { 'path': %s, "
++                   "'property': %s, 'value': %d } }", id, property, value);
++    g_assert(qdict_haskey(response, "return"));
++    qobject_unref(response);
++}
++
++
++static void test_defaults(void *obj, void *data, QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint16_t i2c_value;
++
++    i2c_value = i2c_get8(i2cdev, PMBUS_OPERATION);
++    g_assert_cmphex(i2c_value, ==, 0x80);
++
++    i2c_value = i2c_get8(i2cdev, PMBUS_CAPABILITY);
++    g_assert_cmphex(i2c_value, ==, 0x20);
++
++    i2c_value = i2c_get8(i2cdev, PMBUS_VOUT_MODE);
++    g_assert_cmphex(i2c_value, ==, 0x17);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_TEMPERATURE_1);
++    g_assert_cmphex(i2c_value, ==, 0xf0b4);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_VIN);
++    g_assert_cmphex(i2c_value, ==, 0xd980);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_IOUT);
++    g_assert_cmphex(i2c_value, ==, 0xe140);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_VOUT);
++    g_assert_cmphex(i2c_value, ==, 0x0200);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_POUT);
++    g_assert_cmphex(i2c_value, ==, 0xf828);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_OT_FAULT_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xf1a4);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_OT_WARN_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xf168);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_IOUT_OC_FAULT_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xe280);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_IOUT_OC_WARN_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xe230);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_VIN_UV_WARN_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xd96c);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_VIN_UV_FAULT_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xd959);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, MB_PSU100_MFR_READ_HOTSPOT);
++    g_assert_cmphex(i2c_value, ==, 0x1b80);
++
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmphex(i2c_value, ==, 0x00);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_cmphex(i2c_value, ==, 0x0000);
++}
++
++
++static void test_tx_rx(void *obj, void *data, QGuestAllocator *alloc)
++{
++    int32_t i2c_value, value;
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 50000);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_TEMPERATURE_1);
++    g_assert_cmphex(i2c_value, ==, 0xf0c8);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", -10000);
++    value = qmp_mb_psu100_get(TEST_ID, "temperature");
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_TEMPERATURE_1);
++    g_assert_cmphex(i2c_value, ==, 0xf7d8);
++    g_assert_cmpint(value, ==, -10000);
++
++    qmp_mb_psu100_set(TEST_ID, "vin", 13250);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_VIN);
++    g_assert_cmphex(i2c_value, ==, 0xd9a8);
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 30000);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_IOUT);
++    g_assert_cmphex(i2c_value, ==, 0xe1e0);
++
++    qmp_mb_psu100_set(TEST_ID, "vout", 12000);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_VOUT);
++    g_assert_cmphex(i2c_value, ==, 0x1800);
++
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_READ_POUT);
++    g_assert_cmphex(i2c_value, ==, 0xfad0);
++
++    qmp_mb_psu100_set(TEST_ID, "hotspot", 70000);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, MB_PSU100_MFR_READ_HOTSPOT);
++    g_assert_cmphex(i2c_value, ==, 0x2300);
++}
++
++
++static void test_ot_faults(void *obj, void *data, QGuestAllocator *alloc)
++{
++    uint8_t i2c_byte;
++    uint16_t status_word;
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 95000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_TEMPERATURE) != 0);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 110000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_TEMPERATURE) != 0);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_TEMPERATURE) != 0);
++
++    mb_psu100_clear_faults(i2cdev);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_TEMPERATURE) == 0);
++}
++
++
++static void test_oc_faults(void *obj, void *data, QGuestAllocator *alloc)
++{
++    uint8_t i2c_byte;
++    uint16_t status_word;
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 36000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_IOUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_POUT) != 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_OC) == 0);
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 41000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_IOUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_POUT) != 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_OC) != 0);
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 20000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_IOUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_POUT) != 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_OC) != 0);
++
++    mb_psu100_clear_faults(i2cdev);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_IOUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_WARN) == 0);
++    g_assert_true((i2c_byte & PB_STATUS_IOUT_OC_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_POUT) == 0);
++    g_assert_true((status_word & PB_STATUS_IOUT_OC) == 0);
++}
++
++
++
++static void test_uv_faults(void *obj, void *data, QGuestAllocator *alloc)
++{
++    uint8_t i2c_byte;
++    uint16_t status_word;
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++
++    qmp_mb_psu100_set(TEST_ID, "vin", 11200);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_INPUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_INPUT) != 0);
++    g_assert_true((status_word & PB_STATUS_VIN_UV) == 0);
++
++    qmp_mb_psu100_set(TEST_ID, "vin", 10500);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_INPUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_INPUT) != 0);
++    g_assert_true((status_word & PB_STATUS_VIN_UV) != 0);
++
++    qmp_mb_psu100_set(TEST_ID, "vin", 12000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_INPUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_FAULT) != 0);
++    g_assert_true((status_word & PB_STATUS_INPUT) != 0);
++    g_assert_true((status_word & PB_STATUS_VIN_UV) != 0);
++
++    mb_psu100_clear_faults(i2cdev);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_INPUT);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_WARN) == 0);
++    g_assert_true((i2c_byte & PB_STATUS_INPUT_VIN_UV_FAULT) == 0);
++    g_assert_true((status_word & PB_STATUS_INPUT) == 0);
++    g_assert_true((status_word & PB_STATUS_VIN_UV) == 0);
++}
++
++
++static void test_mixed_exponent_limit(void *obj, void *data,
++    QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint16_t i2c_value;
++    uint8_t i2c_byte;
++
++    mb_psu100_i2c_set16(i2cdev, PMBUS_OT_WARN_LIMIT, 0xead0);
++    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_OT_WARN_LIMIT);
++    g_assert_cmphex(i2c_value, ==, 0xead0);
++
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 91000);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
++
++    mb_psu100_clear_faults(i2cdev);
++    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    mb_psu100_i2c_set16(i2cdev, PMBUS_OT_WARN_LIMIT, 0x082d);
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
++}
++
++static void test_fault_log(void *obj, void *data, QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint8_t i2c_value;
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 41000);
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_value, ==, MB_PSU100_FAULT_OC);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 110000);
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_value, ==, MB_PSU100_FAULT_OC);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 111000);
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_value, ==, MB_PSU100_FAULT_OC);
++
++    qmp_mb_psu100_set(TEST_ID, "iout", 20000);
++    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    mb_psu100_clear_faults(i2cdev);
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_value, ==, 0);
++
++    qmp_mb_psu100_set(TEST_ID, "vin", 10500);
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_value, ==, MB_PSU100_FAULT_VIN_UV);
++}
++
++
++static void test_unknown_cmd(void *obj, void *data, QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint8_t i2c_value;
++    uint16_t status_word;
++
++    i2c_value = i2c_get8(i2cdev, MB_PSU100_UNKNOWN_CMD);
++    g_assert_cmphex(i2c_value, ==, 0xff);
++
++    i2c_value = i2c_get8(i2cdev, PMBUS_STATUS_CML);
++    g_assert_true((i2c_value & PB_CML_FAULT_INVALID_CMD) != 0);
++
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_cmphex(status_word, ==, PB_STATUS_CML);
++
++    mb_psu100_clear_faults(i2cdev);
++    i2c_value = i2c_get8(i2cdev, PMBUS_STATUS_CML);
++    status_word = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
++    g_assert_true((i2c_value & PB_CML_FAULT_INVALID_CMD) == 0);
++    g_assert_cmphex(status_word, ==, 0x0000);
++
++    i2c_set8(i2cdev, PMBUS_VOUT_MODE, 0x18);
++    i2c_value = i2c_get8(i2cdev, PMBUS_VOUT_MODE);
++    g_assert_cmphex(i2c_value, ==, 0x17);
++    i2c_value = i2c_get8(i2cdev, PMBUS_STATUS_CML);
++    g_assert_true((i2c_value & PB_CML_FAULT_INVALID_CMD) != 0);
++}
++
++
++static void mb_psu100_register_nodes(void)
++{
++    QOSGraphEdgeOptions opts = {
++        .extra_device_opts = "id=" TEST_ID ",address=0x58"
++    };
++    add_qi2c_address(&opts, &(QI2CAddress) { TEST_ADDR });
++
++    qos_node_create_driver("mb-psu100", i2c_device_create);
++    qos_node_consumes("mb-psu100", "i2c-bus", &opts);
++
++    qos_add_test("test_defaults", "mb-psu100", test_defaults, NULL);
++    qos_add_test("test_tx_rx", "mb-psu100", test_tx_rx, NULL);
++    qos_add_test("test_ot_faults", "mb-psu100", test_ot_faults, NULL);
++    qos_add_test("test_oc_faults", "mb-psu100", test_oc_faults, NULL);
++    qos_add_test("test_uv_faults", "mb-psu100", test_uv_faults, NULL);
++    qos_add_test("test_mixed_exponent_limit", "mb-psu100",
++        test_mixed_exponent_limit, NULL);
++    qos_add_test("test_fault_log", "mb-psu100", test_fault_log, NULL);
++    qos_add_test("test_unknown_cmd", "mb-psu100", test_unknown_cmd, NULL);
++}
++
++libqos_init(mb_psu100_register_nodes);
+diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
+index 78b3010..4d53b0c 100644
+--- a/tests/qtest/meson.build
++++ b/tests/qtest/meson.build
+@@ -317,6 +317,7 @@ qos_test_ss.add(
+   'ne2000-test.c',
+   'tulip-test.c',
+   'nvme-test.c',
++  'mb_psu100-test.c',
+   'pca9552-test.c',
+   'pci-test.c',
+   'pcnet-test.c',
+-- 
+2.34.1
+
