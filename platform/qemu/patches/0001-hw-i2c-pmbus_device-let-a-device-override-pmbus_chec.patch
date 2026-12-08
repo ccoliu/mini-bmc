@@ -1,0 +1,63 @@
+From 8c655961f3e4524a8c2281217ba1f3ee23aea1ff Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Tue, 8 Dec 2026 21:46:07 +0800
+Subject: [PATCH 1/4] hw/i2c/pmbus_device: let a device override
+ pmbus_check_limits
+
+pmbus_check_limits() compares raw register words, which is only
+correct for order-preserving formats such as DIRECT. With LINEAR11 the
+exponent sits in the top bits and the host may write limits with any
+exponent (Linux normalises the mantissa), so for example 45 C stored
+as N=-2 (0xF0B4) compares above a 90 C limit written as N=-3 (0xEAD0)
+and latches a false over-temperature fault.
+
+Add an optional check_limits class hook; when set, it replaces the
+default checks.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/i2c/pmbus_device.c         | 7 +++++++
+ include/hw/i2c/pmbus_device.h | 8 ++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/hw/i2c/pmbus_device.c b/hw/i2c/pmbus_device.c
+index 1ca117b..6b0b62f 100644
+--- a/hw/i2c/pmbus_device.c
++++ b/hw/i2c/pmbus_device.c
+@@ -236,6 +236,13 @@ static void pmbus_pages_alloc(PMBusDevice *pmdev)
+ 
+ void pmbus_check_limits(PMBusDevice *pmdev)
+ {
++    PMBusDeviceClass *pmdc = PMBUS_DEVICE_GET_CLASS(pmdev);
++
++    if (pmdc->check_limits != NULL) {
++        pmdc->check_limits(pmdev);
++        return;
++    }
++
+     for (int i = 0; i < pmdev->num_pages; i++) {
+         if ((pmdev->pages[i].operation & PB_OP_ON) == 0) {
+             continue;   /* don't check powered off devices */
+diff --git a/include/hw/i2c/pmbus_device.h b/include/hw/i2c/pmbus_device.h
+index f195c11..bbd0f9c 100644
+--- a/include/hw/i2c/pmbus_device.h
++++ b/include/hw/i2c/pmbus_device.h
+@@ -274,6 +274,14 @@ struct PMBusDeviceClass {
+     void (*quick_cmd)(PMBusDevice *dev, uint8_t read);
+     int (*write_data)(PMBusDevice *dev, const uint8_t *buf, uint8_t len);
+     uint8_t (*receive_byte)(PMBusDevice *dev);
++
++    /**
++     * Called by pmbus_check_limits() instead of the default checks.
++     * The default compares raw register words, which only works for
++     * order-preserving formats such as DIRECT; a device using LINEAR11,
++     * where the host may pick any exponent, decodes the values itself.
++     */
++    void (*check_limits)(PMBusDevice *dev);
+ };
+ 
+ /*
+-- 
+2.34.1
+

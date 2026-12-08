@@ -1,0 +1,65 @@
+From 3b30e7a34d4b0b7683c4f46af8ed40d395e81924 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Tue, 8 Dec 2026 21:46:07 +0800
+Subject: [PATCH 2/4] hw/i2c/pmbus_device: add a clear_faults class hook
+
+CLEAR_FAULTS is a one-byte send that the framework handles and returns
+from before passthrough, so a device never sees it and cannot clear
+fault state the framework does not know about, such as a
+manufacturer-specific fault log.
+
+Add an optional clear_faults class hook, called after the standard
+STATUS_* registers are cleared; it adds to that, it does not replace it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/i2c/pmbus_device.c         | 5 +++++
+ include/hw/i2c/pmbus_device.h | 8 ++++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/hw/i2c/pmbus_device.c b/hw/i2c/pmbus_device.c
+index 6b0b62f..b416e9a 100644
+--- a/hw/i2c/pmbus_device.c
++++ b/hw/i2c/pmbus_device.c
+@@ -1194,6 +1194,8 @@ passthough:
+  */
+ static void pmbus_clear_faults(PMBusDevice *pmdev)
+ {
++    PMBusDeviceClass *pmdc = PMBUS_DEVICE_GET_CLASS(pmdev);
++
+     for (uint8_t i = 0; i < pmdev->num_pages; i++) {
+         pmdev->pages[i].status_word = 0;
+         pmdev->pages[i].status_vout = 0;
+@@ -1207,6 +1209,9 @@ static void pmbus_clear_faults(PMBusDevice *pmdev)
+         pmdev->pages[i].status_fans_3_4 = 0;
+     }
+ 
++    if (pmdc->clear_faults) {
++        pmdc->clear_faults(pmdev);
++    }
+ }
+ 
+ /*
+diff --git a/include/hw/i2c/pmbus_device.h b/include/hw/i2c/pmbus_device.h
+index bbd0f9c..1966338 100644
+--- a/include/hw/i2c/pmbus_device.h
++++ b/include/hw/i2c/pmbus_device.h
+@@ -282,6 +282,14 @@ struct PMBusDeviceClass {
+      * where the host may pick any exponent, decodes the values itself.
+      */
+     void (*check_limits)(PMBusDevice *dev);
++
++    /**
++     * Called by CLEAR_FAULTS after the framework has cleared the standard
++     * STATUS_* registers, in addition to (not instead of) that. Lets a
++     * device clear fault state the framework does not know about, such as
++     * manufacturer-specific fault logs.
++     */
++    void (*clear_faults)(PMBusDevice *dev);
+ };
+ 
+ /*
+-- 
+2.34.1
+

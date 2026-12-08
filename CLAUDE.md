@@ -289,7 +289,7 @@ includes the event, so a push cannot cancel the nightly dispatch.
 
 ## Platform layer (Weeks 5–10, planned)
 
-Status: Week 5 done (below); the rest is specification. Update this section as each week lands.
+Status: Weeks 5 and 6 done (below); the rest is specification. Update this section as each week lands.
 
 ### Week 5: the image boots and reads the board sensor
 
@@ -323,6 +323,33 @@ platform/scripts/run_qemu.sh      # boot on ast2600-evb, console on the terminal
   `temp1_input` in the TMP105 range (found by hwmon name), `i2cget`, `sensors`. Command output is
   delimited by markers written as `BE''GIN` so the echoed command line (BusyBox redraws it, wrapped
   at 80 columns) can never match.
+
+### Week 6: the MB-PSU100 device model
+
+```
+platform/qemu/build.sh            # now applies the 4 patches in platform/qemu/patches/
+platform/scripts/run_qemu.sh -device mb-psu100,bus=aspeed.i2c.bus.8,address=0x58,id=psu0
+(cd ~/.cache/mini-bmc-platform/qemu-src/build && make -j4 tests/qtest/qos-test && \
+ QTEST_QEMU_BINARY=./qemu-system-arm ./tests/qtest/qos-test \
+   -p /arm/imx25-pdk/imx.i2c/i2c-bus/mb-psu100/mb-psu100-tests)   # 8 qtests
+```
+
+- Four patches on v11.1.3: `check_limits` and `clear_faults` class hooks in `pmbus_device`, the
+  device (`hw/sensor/mb_psu100.c`), its qtest. `platform/qemu/README.md` explains each and the
+  design; the register map below is the spec it implements. Developed in a worktree `~/qemu-dev`
+  (branch `mb-psu100` keeps the 26 step-by-step commits, `mb-psu100-v1` the squashed series).
+- Framework gaps found: limits are compared as raw words (wrong for LINEAR11, hence
+  `check_limits`); CLEAR_FAULTS never reaches the device (hence `clear_faults`); the default check
+  skips a page whose OPERATION is off; `pmbus_cml_error()` ORs the 0x7E command code into
+  STATUS_WORD (upstream bug, still in master; a fix is to be sent to qemu-devel after Week 6).
+- Fixed LINEAR11 exponent per reading (TEMP −2, VIN −5, IOUT −4, POUT −1); the QOM setter keeps the
+  exponent already in the register and rejects values outside the 11-bit mantissa. VOUT is LINEAR16
+  with a read-only VOUT_MODE (writes set CML). Decoding is 64-bit (host limits up to exponent +15).
+  STATUS_BYTE bits IOUT_OC and VIN_UV are set on faults only, with STATUS_WORD IOUT/POUT and INPUT.
+- qos runs the tests on imx25-pdk (the ast2600 I2C controller has no qos driver) and reuses QEMU
+  with a `system_reset` between tests, so `exit_reset` must restore every register, STATUS included.
+  The qtests found two device bugs (OPERATION read as off; STATUS survived reset);
+  `test_mixed_exponent_limit` was checked to fail without the hook.
 
 ### Goal
 
@@ -378,8 +405,10 @@ Redfish client
 | 0x20 | VOUT_MODE | byte | linear, exponent −9 |
 | 0x46 / 0x4A | IOUT_OC_FAULT/WARN_LIMIT | LINEAR11 | default 40 A / 35 A |
 | 0x4F / 0x51 | OT_FAULT/WARN_LIMIT | LINEAR11 | default 105 °C / 90 °C |
+| 0x58 / 0x59 | VIN_UV_WARN/FAULT_LIMIT | LINEAR11 | default 11.4 V / 10.8 V (−5 % / −10 %); fault when READ_VIN falls below |
 | 0x78 / 0x79 | STATUS_BYTE / STATUS_WORD | byte / word | standard bits |
-| 0x7B / 0x7D | STATUS_IOUT / STATUS_TEMPERATURE | byte | warn and fault bits |
+| 0x7B / 0x7C / 0x7D | STATUS_IOUT / STATUS_INPUT / STATUS_TEMPERATURE | byte | warn and fault bits |
+| 0x7E | STATUS_CML | byte | bit 7: invalid or unsupported command |
 | 0x88 | READ_VIN | LINEAR11 | nominal 12.0 V |
 | 0x8B | READ_VOUT | LINEAR16 | nominal 1.0 V |
 | 0x8C | READ_IOUT | LINEAR11 | nominal 20 A |
@@ -387,9 +416,14 @@ Redfish client
 | 0x96 | READ_POUT | LINEAR11 | derived: VOUT × IOUT |
 | 0x99 / 0x9A | MFR_ID / MFR_MODEL | block | "MBMC" / "MB-PSU100" |
 | 0xD0 | MFR_READ_HOTSPOT | u16, 1/128 °C | **not** LINEAR11; exposed as `temp2_input` (see below) |
-| 0xD1 | MFR_FAULT_LOG | byte | last fault code (0 none, 1 OT, 2 OC, 3 VIN UV); exposed in debugfs, not hwmon |
+| 0xD1 | MFR_FAULT_LOG | byte | first fault since CLEAR_FAULTS (0 none, 1 OT, 2 OC, 3 VIN UV), kept until cleared; exposed in debugfs, not hwmon |
 
-Unknown commands are NACKed; reads of write-only commands return 0xFF, as on real parts.
+Unknown commands are ACKed, not NACKed: QEMU's SMBus layer (`smbus_i2c_send` in
+`hw/i2c/smbus_slave.c`) ACKs every byte, and a read has no NACK from the device anyway. So an
+unknown command sets `STATUS_CML` bit 7 (`PB_CML_FAULT_INVALID_CMD`) and the CML bit of
+`STATUS_WORD`, as many real parts do, and a read of it returns 0xFF; reads of write-only
+commands return 0xFF too. The framework's `pmbus_cml_error()` is static, so the device sets the
+bits itself. CLEAR_FAULTS clears them.
 
 How the driver exposes 0xD0: the PMBus core's `read_word_data` hook returns a **raw register
 word**, which the core then decodes with the format of that sensor class (LINEAR11 for
@@ -492,7 +526,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 3** — firmware update + rollback (UpdateService, TaskService, A/B slots), fault-injection tests (stuck detection, issue #4), DMTF Redfish Service Validator in CI
 - [x] **Week 4 (stretch)** — nightly regression run scheduled by Coworkify; failed-log triage via a Codoctopus agent step (live: green run and refused dispatch; the red path with the model has only run against fake GitHub and model)
 - [x] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
-- [ ] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU, with qtest
+- [x] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU (patch series on v11.1.3, two framework hooks), 8 qtests
 - [ ] **Week 7** — platform: `mb_psu100` Linux PMBus driver, DT binding, KUnit
 - [ ] **Week 8** — platform: fault injection over QMP, hwmon alarms
 - [ ] **Week 9** — platform: `sensord --backend hwmon` in the guest, bridged to redfishd; faults reach Redfish

@@ -1,0 +1,526 @@
+From bd17e139e4c09da0074707f7941cc7c09e3c4ca8 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@hotmail.com.tw>
+Date: Tue, 8 Dec 2026 21:46:07 +0800
+Subject: [PATCH 3/4] hw/sensor: add MB-PSU100 PMBus power supply model
+
+A fictional single-rail PMBus 1.3 power supply, for exercising a Linux
+PMBus driver on an emulated BMC: standard commands plus two
+manufacturer-specific ones, so the driver needs the PMBus core's hooks
+the way real vendor drivers do. Attach it with
+  -device mb-psu100,bus=<i2c bus>,address=0x58,id=psu0
+
+Readings (QOM properties in milli-units, range-checked):
+  READ_VIN 12 V, READ_IOUT 20 A, READ_TEMPERATURE_1 45 C: LINEAR11 with
+  a fixed exponent per sensor (-5, -4, -2)
+  READ_VOUT 1.0 V: LINEAR16, VOUT_MODE 0x17 (exponent -9), read-only
+  READ_POUT: derived from VOUT x IOUT (exponent -1)
+  MFR_READ_HOTSPOT (0xD0): unsigned, 1/128 C per LSB, 55 C
+
+Limits and status: OT 105/90 C, IOUT_OC 40/35 A, VIN_UV 10.8/11.4 V
+(fault/warn), compared after decoding through the check_limits hook,
+with STATUS_TEMPERATURE / STATUS_IOUT / STATUS_INPUT and STATUS_WORD
+bits latched until CLEAR_FAULTS. MFR_FAULT_LOG (0xD1) holds the first
+fault since CLEAR_FAULTS (1 OT, 2 OC, 3 VIN UV), reset through the
+clear_faults hook.
+
+Unknown commands are ACKed (SMBus cannot NACK here), read as 0xFF and
+set STATUS_CML bit 7 and the CML bit of STATUS_WORD. The device sets
+PB_STATUS_CML itself rather than calling pmbus_cml_error(), which ORs
+the PMBUS_STATUS_CML command code (0x7E) into STATUS_WORD.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+---
+ hw/sensor/Kconfig     |   5 +
+ hw/sensor/mb_psu100.c | 456 ++++++++++++++++++++++++++++++++++++++++++
+ hw/sensor/meson.build |   1 +
+ 3 files changed, 462 insertions(+)
+ create mode 100644 hw/sensor/mb_psu100.c
+
+diff --git a/hw/sensor/Kconfig b/hw/sensor/Kconfig
+index bc6331b..0c057e7 100644
+--- a/hw/sensor/Kconfig
++++ b/hw/sensor/Kconfig
+@@ -43,3 +43,8 @@ config ISL_PMBUS_VR
+ config MAX31785
+     bool
+     depends on PMBUS
++
++config MB_PSU100
++    bool
++    depends on PMBUS
++    default y if PMBUS
+diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
+new file mode 100644
+index 0000000..9743a92
+--- /dev/null
++++ b/hw/sensor/mb_psu100.c
+@@ -0,0 +1,456 @@
++/*
++ * MB-PSU100 PMBus power supply model (fictional part)
++ *
++ * Copyright (c) 2026 ccoliu
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "hw/i2c/pmbus_device.h"
++#include "hw/core/irq.h"
++#include "migration/vmstate.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++
++#define TYPE_MB_PSU100 "mb-psu100"
++#define MB_PSU100(obj) OBJECT_CHECK(MB_PSU100State, (obj), TYPE_MB_PSU100)
++#define MB_PSU100_TEMP_EXP (-2)
++#define MB_PSU100_VIN_EXP  (-5)
++#define MB_PSU100_IOUT_EXP (-4)
++#define MB_PSU100_VOUT_EXP (-9)
++#define MB_PSU100_POUT_EXP (-1)
++#define MB_PSU100_MFR_READ_HOTSPOT 0xD0
++#define MB_PSU100_MFR_FAULT_LOG 0xD1
++
++#define MB_PSU100_FAULT_OT 1
++#define MB_PSU100_FAULT_OC 2
++#define MB_PSU100_FAULT_VIN_UV 3
++#define MB_PSU100_HOTSPOT_SCALE 128     /* 1/128 °C per LSB */
++
++typedef struct MB_PSU100State {
++    PMBusDevice parent;
++    uint16_t hotspot;
++    uint8_t fault_log;
++} MB_PSU100State;
++
++static int mb_psu100_linear11_exp(uint16_t linear)
++{
++    int32_t n = linear >> 11;
++    if ((n >> 4) & 1) {
++        n -= (1 << 5);
++    }
++    return n;
++}
++
++static uint16_t mb_psu100_milli_to_linear11(int32_t milli, int8_t exp)
++{
++    /*
++     *   milli = Y * 2^N  =>  Y = milli * 2^(-N)
++     */
++    int32_t y = milli * (1 << -exp) / 1000;
++
++    /*
++     *   y is masked by 0x7FF (2^11),
++     *   N has to turn into unsigned int, then concat
++     */
++    uint16_t masked_n = exp & 0x1F;
++    return (uint16_t)((masked_n << 11) | (y & 0x7FF));
++}
++
++static int64_t mb_psu100_linear11_to_milli(uint16_t linear)
++{
++    int64_t y = linear & 0x7FF;
++    if ((y >> 10) & 1) {
++        y -= (1 << 11);
++    }
++
++    int64_t n = mb_psu100_linear11_exp(linear);
++    return (n < 0) ? y * 1000 / (1 << -n) : y * 1000 * (1 << n);
++}
++
++static uint16_t mb_psu100_milli_to_linear16_y(int32_t milli, int8_t exp)
++{
++    uint16_t y = milli * (1 << -exp) / 1000;
++
++    return y;
++}
++
++static int32_t mb_psu100_linear16_to_milli(uint16_t y, int8_t exp)
++{
++    return (exp < 0) ? y * 1000 / (1 << -exp) : y * 1000 * (1 << exp);
++}
++
++static int32_t mb_psu100_hotspot_to_milli(uint16_t word)
++{
++    return word * 1000 / MB_PSU100_HOTSPOT_SCALE;
++}
++
++static uint16_t mb_psu100_milli_to_hotspot(int32_t milli)
++{
++    return milli * MB_PSU100_HOTSPOT_SCALE / 1000;
++}
++
++static void mb_psu100_update_pout(PMBusDevice *pmdev)
++{
++    PMBusPage *page = &pmdev->pages[0];
++    int32_t vout = mb_psu100_linear16_to_milli(page->read_vout,
++        mb_psu100_linear11_exp(page->vout_mode << 11));
++    int32_t iout = mb_psu100_linear11_to_milli(page->read_iout);
++
++    page->read_pout = mb_psu100_milli_to_linear11((int64_t)vout * iout / 1000,
++                      MB_PSU100_POUT_EXP);
++}
++
++static void mb_psu100_check_limits(PMBusDevice *pmdev)
++{
++    MB_PSU100State *s = MB_PSU100(pmdev);
++    PMBusPage *page = &pmdev->pages[0];
++
++    int64_t milli_temp1 = mb_psu100_linear11_to_milli(page->read_temperature_1);
++    int64_t milli_ot_fault = mb_psu100_linear11_to_milli(page->ot_fault_limit);
++    int64_t milli_ot_warn = mb_psu100_linear11_to_milli(page->ot_warn_limit);
++
++    int64_t milli_iout = mb_psu100_linear11_to_milli(page->read_iout);
++    int64_t milli_iout_oc_fault =
++            mb_psu100_linear11_to_milli(page->iout_oc_fault_limit);
++    int64_t milli_iout_oc_warn =
++            mb_psu100_linear11_to_milli(page->iout_oc_warn_limit);
++
++    int64_t milli_vin = mb_psu100_linear11_to_milli(page->read_vin);
++    int64_t milli_vin_uv_fault =
++            mb_psu100_linear11_to_milli(page->vin_uv_fault_limit);
++    int64_t milli_vin_uv_warn =
++            mb_psu100_linear11_to_milli(page->vin_uv_warn_limit);
++
++    if (milli_temp1 > milli_ot_fault) {
++        page->status_word |= PB_STATUS_TEMPERATURE;
++        page->status_temperature |= PB_STATUS_OT_FAULT;
++        if (s->fault_log == 0) {
++            s->fault_log = MB_PSU100_FAULT_OT;
++        }
++    }
++
++    if (milli_temp1 > milli_ot_warn) {
++        page->status_word |= PB_STATUS_TEMPERATURE;
++        page->status_temperature |= PB_STATUS_OT_WARN;
++    }
++
++    if (milli_iout > milli_iout_oc_fault) {
++        page->status_word |= PB_STATUS_IOUT_OC | PB_STATUS_IOUT_POUT;
++        page->status_iout |= PB_STATUS_IOUT_OC_FAULT;
++        if (s->fault_log == 0) {
++            s->fault_log = MB_PSU100_FAULT_OC;
++        }
++    }
++
++    if (milli_iout > milli_iout_oc_warn) {
++        page->status_word |= PB_STATUS_IOUT_POUT;
++        page->status_iout |= PB_STATUS_IOUT_OC_WARN;
++    }
++
++    if (milli_vin < milli_vin_uv_fault) {
++        page->status_word |= PB_STATUS_INPUT | PB_STATUS_VIN_UV;
++        page->status_input |= PB_STATUS_INPUT_VIN_UV_FAULT;
++        if (s->fault_log == 0) {
++            s->fault_log = MB_PSU100_FAULT_VIN_UV;
++        }
++    }
++
++    if (milli_vin < milli_vin_uv_warn) {
++        page->status_word |= PB_STATUS_INPUT;
++        page->status_input |= PB_STATUS_INPUT_VIN_UV_WARN;
++    }
++}
++
++static void mb_psu100_clear_faults(PMBusDevice *pmdev)
++{
++    MB_PSU100State *s = MB_PSU100(pmdev);
++    s->fault_log = 0;
++}
++
++static void mb_psu100_exit_reset(Object *obj, ResetType type)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    MB_PSU100State *s = MB_PSU100(obj);
++    PMBusPage *page = &pmdev->pages[0];
++
++    s->hotspot = 55 * MB_PSU100_HOTSPOT_SCALE;
++    s->fault_log = 0;
++    pmdev->capability = 0x20;
++    page->operation = PB_OP_ON;
++    page->mfr_id = "MBMC";
++    page->mfr_model = "MB-PSU100";
++    page->status_word = 0;
++    page->status_iout = 0;
++    page->status_input = 0;
++    page->status_temperature = 0;
++    page->status_cml = 0;
++    page->read_temperature_1 =
++            mb_psu100_milli_to_linear11(45000, MB_PSU100_TEMP_EXP);
++    page->ot_fault_limit =
++            mb_psu100_milli_to_linear11(105000, MB_PSU100_TEMP_EXP);
++    page->ot_warn_limit =
++            mb_psu100_milli_to_linear11(90000, MB_PSU100_TEMP_EXP);
++    page->read_vin =
++            mb_psu100_milli_to_linear11(12000, MB_PSU100_VIN_EXP);
++    page->read_iout =
++            mb_psu100_milli_to_linear11(20000, MB_PSU100_IOUT_EXP);
++    page->iout_oc_fault_limit =
++            mb_psu100_milli_to_linear11(40000, MB_PSU100_IOUT_EXP);
++    page->iout_oc_warn_limit =
++            mb_psu100_milli_to_linear11(35000, MB_PSU100_IOUT_EXP);
++    page->vout_mode = MB_PSU100_VOUT_EXP & 0x1F;
++    page->read_vout =
++            mb_psu100_milli_to_linear16_y(1000, MB_PSU100_VOUT_EXP);
++    page->vin_uv_fault_limit =
++            mb_psu100_milli_to_linear11(10800, MB_PSU100_VIN_EXP);
++    page->vin_uv_warn_limit =
++            mb_psu100_milli_to_linear11(11400, MB_PSU100_VIN_EXP);
++    mb_psu100_update_pout(pmdev);
++}
++
++static void mb_psu100_cml_error(PMBusDevice *pmdev)
++{
++    pmdev->pages[0].status_word |= PB_STATUS_CML;
++    pmdev->pages[0].status_cml |= PB_CML_FAULT_INVALID_CMD;
++}
++
++static uint8_t mb_psu100_read_byte(PMBusDevice *pmdev)
++{
++    MB_PSU100State *s = MB_PSU100(pmdev);
++
++    switch (pmdev->code) {
++    case MB_PSU100_MFR_READ_HOTSPOT:
++        pmbus_send16(pmdev, s->hotspot);
++        break;
++    case MB_PSU100_MFR_FAULT_LOG:
++        pmbus_send8(pmdev, s->fault_log);
++        break;
++    case PMBUS_VOUT_MODE:
++        pmbus_send8(pmdev, pmdev->pages[0].vout_mode);
++        break;
++    default:
++        qemu_log_mask(LOG_GUEST_ERROR,
++                    "%s: reading from unsupported register: 0x%02x\n",
++                    __func__, pmdev->code);
++        mb_psu100_cml_error(pmdev);
++        return PMBUS_ERR_BYTE;
++    }
++
++    return 0;
++}
++
++static int mb_psu100_write_data(PMBusDevice *pmdev, const uint8_t *buf
++    , uint8_t len)
++{
++    if (len == 0) {
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: writing empty data\n", __func__);
++        return -1;
++    }
++
++    pmdev->code = buf[0];
++
++    if (len == 1) {
++        return 0;
++    }
++
++    switch (pmdev->code) {
++    case PMBUS_VOUT_MODE:
++        /*
++         * VOUT_MODE is read-only: READ_VOUT holds only the mantissa, so a
++         * new exponent would silently rescale the reported voltage.
++         */
++        mb_psu100_cml_error(pmdev);
++        break;
++    default:
++        qemu_log_mask(LOG_GUEST_ERROR,
++        "%s: writing to unsupported register: 0x%02x\n",
++        __func__, pmdev->code);
++        mb_psu100_cml_error(pmdev);
++        break;
++    }
++    return 0;
++}
++
++static void mb_psu100_get(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    int32_t value;
++
++    value = mb_psu100_linear11_to_milli(*(uint16_t *)opaque);
++
++    visit_type_int32(v, name, &value, errp);
++}
++
++static void mb_psu100_get_vout(Object *obj, Visitor *v,
++    const char *name, void *opaque, Error **errp)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++
++    int8_t exp = mb_psu100_linear11_exp(pmdev->pages[0].vout_mode << 11);
++    int32_t value;
++
++    value = mb_psu100_linear16_to_milli(*(uint16_t *)opaque, exp);
++
++    visit_type_int32(v, name, &value, errp);
++}
++
++static void mb_psu100_get_hotspot(Object *obj, Visitor *v,
++    const char *name, void *opaque, Error **errp)
++{
++    int32_t value;
++
++    value = mb_psu100_hotspot_to_milli(*(uint16_t *)opaque);
++
++    visit_type_int32(v, name, &value, errp);
++}
++
++static void mb_psu100_set(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    uint16_t *internal = opaque;
++    int32_t value;
++
++    if (!visit_type_int32(v, name, &value, errp)) {
++        return;
++    }
++
++    /* Same exponent, mantissa at its extremes: Y = 1023 and Y = -1024 */
++    uint16_t n_bits = *internal & 0xF800;
++    int64_t max = mb_psu100_linear11_to_milli(n_bits | 0x3FF);
++    int64_t min = mb_psu100_linear11_to_milli(n_bits | 0x400);
++
++    if (value < min || value > max) {
++        error_setg(errp, "%s must be %" PRId64 "..%" PRId64, name, min, max);
++        return;
++    }
++
++    /*
++     * Keep the exponent already in the register: exit_reset sets it per
++     * sensor, and READ_* registers are read-only for the host.
++     */
++    int n = mb_psu100_linear11_exp(*internal);
++    *internal = mb_psu100_milli_to_linear11(value, n);
++    mb_psu100_update_pout(pmdev);
++    mb_psu100_check_limits(pmdev);
++}
++
++static void mb_psu100_set_vout(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    uint16_t *internal = opaque;
++    int8_t exp = mb_psu100_linear11_exp(pmdev->pages[0].vout_mode << 11);
++    int32_t value;
++
++    if (!visit_type_int32(v, name, &value, errp)) {
++        return;
++    }
++
++    int32_t max = mb_psu100_linear16_to_milli(UINT16_MAX, exp);
++
++    if (value < 0 || value > max) {
++        error_setg(errp, "%s must be 0..%d millivolts", name, max);
++        return;
++    }
++
++    /*
++     * LINEAR16: the register holds only the mantissa; the exponent
++     * comes from VOUT_MODE.
++     */
++    *internal = mb_psu100_milli_to_linear16_y(value, exp);
++    mb_psu100_update_pout(pmdev);
++    mb_psu100_check_limits(pmdev);
++}
++
++static void mb_psu100_set_hotspot(Object *obj, Visitor *v, const char *name,
++    void *opaque, Error **errp)
++{
++    uint16_t *internal = opaque;
++    int32_t value;
++
++    if (!visit_type_int32(v, name, &value, errp)) {
++        return;
++    }
++
++    int32_t max = mb_psu100_hotspot_to_milli(UINT16_MAX);
++
++    if (value < 0 || value > max) {
++        error_setg(errp, "%s must be 0..%d millidegrees", name, max);
++        return;
++    }
++
++    /*
++     * MFR_READ_HOTSPOT is a plain unsigned word, 1/128 degree C per LSB,
++     * not LINEAR11; values outside 0..UINT16_MAX would wrap.
++     */
++    *internal = mb_psu100_milli_to_hotspot(value);
++}
++
++static void mb_psu100_init(Object *obj)
++{
++    PMBusDevice *pmdev = PMBUS_DEVICE(obj);
++    MB_PSU100State *s = MB_PSU100(obj);
++
++    uint64_t flags =   PB_HAS_MFR_INFO
++                     | PB_HAS_TEMPERATURE
++                     | PB_HAS_VIN
++                     | PB_HAS_IOUT
++                     | PB_HAS_VOUT
++                     | PB_HAS_POUT;
++
++    pmbus_page_config(pmdev, 0, flags);
++    object_property_add(obj, "temperature", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_temperature_1);
++
++    object_property_add(obj, "vin", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_vin);
++
++    object_property_add(obj, "vout", "int32",
++        mb_psu100_get_vout, mb_psu100_set_vout, NULL,
++        &pmdev->pages[0].read_vout);
++
++    object_property_add(obj, "iout", "int32",
++        mb_psu100_get, mb_psu100_set, NULL,
++        &pmdev->pages[0].read_iout);
++
++    object_property_add(obj, "hotspot", "int32",
++        mb_psu100_get_hotspot, mb_psu100_set_hotspot, NULL,
++        &s->hotspot);
++}
++
++static void mb_psu100_class_init(ObjectClass *klass, const void *data)
++{
++    ResettableClass *rc = RESETTABLE_CLASS(klass);
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    PMBusDeviceClass *k = PMBUS_DEVICE_CLASS(klass);
++
++    dc->desc = "MB_PSU100";
++    k->write_data = mb_psu100_write_data;
++    k->receive_byte = mb_psu100_read_byte;
++    k->check_limits = mb_psu100_check_limits;
++    k->clear_faults = mb_psu100_clear_faults;
++
++    rc->phases.exit = mb_psu100_exit_reset;
++}
++
++static const TypeInfo mb_psu100_info = {
++    .name = TYPE_MB_PSU100,
++    .parent = TYPE_PMBUS_DEVICE,
++    .instance_size = sizeof(MB_PSU100State),
++    .instance_init = mb_psu100_init,
++    .class_init = mb_psu100_class_init,
++};
++
++static void mb_psu100_register_types(void)
++{
++    type_register_static(&mb_psu100_info);
++}
++
++type_init(mb_psu100_register_types)
+diff --git a/hw/sensor/meson.build b/hw/sensor/meson.build
+index 420fdc3..c8bb540 100644
+--- a/hw/sensor/meson.build
++++ b/hw/sensor/meson.build
+@@ -8,3 +8,4 @@ system_ss.add(when: 'CONFIG_MAX34451', if_true: files('max34451.c'))
+ system_ss.add(when: 'CONFIG_LSM303DLHC_MAG', if_true: files('lsm303dlhc_mag.c'))
+ system_ss.add(when: 'CONFIG_ISL_PMBUS_VR', if_true: files('isl_pmbus_vr.c'))
+ system_ss.add(when: 'CONFIG_MAX31785', if_true: files('max31785.c'))
++system_ss.add(when: 'CONFIG_MB_PSU100', if_true: files('mb_psu100.c'))
+-- 
+2.34.1
+
