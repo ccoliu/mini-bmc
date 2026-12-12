@@ -2,7 +2,10 @@
 # Builds the guest image: Buildroot at BUILDROOT_REF with this repo's BR2_EXTERNAL tree.
 #   PLATFORM_CACHE (default ~/.cache/mini-bmc-platform): sources, downloads and output live
 #   there, outside the repo (several GB). Keep it on the Linux filesystem, not under /mnt/c.
-# Result: $PLATFORM_CACHE/buildroot-output/images/{zImage,rootfs.cpio,aspeed-ast2600-evb.dtb}
+# Result: $PLATFORM_CACHE/buildroot-output/images/{zImage,rootfs.cpio,mini-bmc-ast2600.dtb}
+# Arguments are Buildroot targets run before the full build, for what Buildroot does not notice
+# changed: `build_image.sh linux-reconfigure` after editing the kernel config fragment or the
+# board DTS, `build_image.sh mb-psu100-rebuild` after editing the driver.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -36,5 +39,8 @@ fi
 
 # The defconfig is the source of truth: regenerate .config from it on every build.
 "${clean_env[@]}" make -C "$SRC" O="$OUT" BR2_EXTERNAL="$EXTERNAL" mini_bmc_ast2600_defconfig
+if (($#)); then
+    "${clean_env[@]}" make -C "$SRC" O="$OUT" "$@"
+fi
 "${clean_env[@]}" make -C "$SRC" O="$OUT"
 ls -l "$OUT/images"

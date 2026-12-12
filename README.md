@@ -275,8 +275,9 @@ detailed specification and conventions.
 
 ## License
 
-MIT, except `platform/qemu/patches/` (the patch series against QEMU), which is
-GPL-2.0-or-later like QEMU itself. `sensord/third_party/unity` is
+MIT, except `platform/qemu/patches/` (the patch series against QEMU) and
+`platform/br2-external/board/mini-bmc/dts/` (the board device tree, which includes the kernel's),
+which are GPL-2.0-or-later like QEMU and Linux. `sensord/third_party/unity` is
 [Unity](https://github.com/ThrowTheSwitch/Unity) (MIT).
 The files in `tests/redfish_schemas/` are published by [DMTF](https://www.dmtf.org) and carry
 DMTF's copyright notice. This project is not affiliated with DMTF.

@@ -4,6 +4,9 @@
 # - i2c-tools and lm-sensors, for i2cget and sensors (i2c-tools needs BUSYBOX_SHOW_OTHERS).
 # - BR2_JLEVEL=4: the WSL build machine has 5 GB of RAM.
 # - Uncompressed cpio, our hostname, root without a password (a test image: tests log in).
+# - Our board DTS (board/mini-bmc/dts/aspeed/mini-bmc-ast2600.dts): the in-tree EVB DTS plus
+#   the MB-PSU100 node on i2c8. A kernel config fragment (board/mini-bmc/linux.fragment) turns
+#   on loadable modules and KUnit for its driver.
 BR2_arm=y
 BR2_cortex_a7=y
 BR2_JLEVEL=4
@@ -20,7 +23,9 @@ BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.16.7"
 BR2_LINUX_KERNEL_DEFCONFIG="aspeed_g5"
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
-BR2_LINUX_KERNEL_INTREE_DTS_NAME="aspeed/aspeed-ast2600-evb"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_MINI_BMC_PATH)/board/mini-bmc/linux.fragment"
+# Since Linux 6.12 a DTS must sit in its vendor directory: dts/aspeed/ is copied over arch/arm/boot/dts.
+BR2_LINUX_KERNEL_CUSTOM_DTS_DIR="$(BR2_EXTERNAL_MINI_BMC_PATH)/board/mini-bmc/dts"
 BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
 BR2_PACKAGE_I2C_TOOLS=y
 BR2_PACKAGE_LM_SENSORS=y
