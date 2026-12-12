@@ -12,6 +12,36 @@
 #include <linux/of.h>
 #include "pmbus.h"
 
+#define MB_PSU100_MFR_READ_HOTSPOT 0xD0
+
+static u16 mb_psu100_hotspot_to_linear11(u16 raw)
+{
+	int n = -7;
+	int y = raw;
+
+	while (y > 1023) {
+		n += 1;
+		y >>= 1;
+	}
+
+	return (u16)((n & 0x1F) << 11 | y);
+}
+
+static int mb_psu100_read_word_data(struct i2c_client *client, int page, int phase, int reg)
+{
+	int ret;
+
+	switch (reg) {
+	case PMBUS_READ_TEMPERATURE_2:
+		ret = pmbus_read_word_data(client, page, phase, MB_PSU100_MFR_READ_HOTSPOT);
+		if (ret < 0)
+			return ret;
+		return mb_psu100_hotspot_to_linear11(ret);
+	default:
+		return -ENODATA;
+	}
+}
+
 static struct pmbus_driver_info mb_psu100_info = {
 	.pages = 1,
 	.format[PSC_VOLTAGE_IN] = linear,
@@ -24,6 +54,7 @@ static struct pmbus_driver_info mb_psu100_info = {
 	| PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT
 	| PMBUS_HAVE_STATUS_IOUT
 	| PMBUS_HAVE_POUT | PMBUS_HAVE_TEMP2,
+	.read_word_data = mb_psu100_read_word_data,
 };
 
 static int mb_psu100_probe(struct i2c_client *client)
