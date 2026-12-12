@@ -1,0 +1,10 @@
+config BR2_PACKAGE_MB_PSU100
+	bool "mb-psu100"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Linux PMBus driver for the fictional MB-PSU100 power supply
+	  that platform/qemu/patches/ adds to QEMU. Built as an
+	  out-of-tree module from platform/driver/.
+
+comment "mb-psu100 needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL
