@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * PMBus driver for the MB-PSU100 power supply (fictional part)
+ *
+ * Copyright (c) 2026 ccoliu
+ */
+
+#include <linux/err.h>
+#include <linux/i2c.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include "pmbus.h"
+
+static struct pmbus_driver_info mb_psu100_info = {
+	.pages = 1,
+	.format[PSC_VOLTAGE_IN] = linear,
+	.format[PSC_VOLTAGE_OUT] = linear,
+	.format[PSC_CURRENT_OUT] = linear,
+	.format[PSC_POWER] = linear,
+	.format[PSC_TEMPERATURE] = linear,
+	.func[0] = PMBUS_HAVE_VIN | PMBUS_HAVE_STATUS_INPUT
+	| PMBUS_HAVE_TEMP | PMBUS_HAVE_STATUS_TEMP
+	| PMBUS_HAVE_VOUT | PMBUS_HAVE_IOUT
+	| PMBUS_HAVE_STATUS_IOUT
+	| PMBUS_HAVE_POUT | PMBUS_HAVE_TEMP2,
+};
+
+static int mb_psu100_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	u8 buf[I2C_SMBUS_BLOCK_MAX + 1];
+	int ret;
+
+	if (!i2c_check_functionality(client->adapter,
+				     I2C_FUNC_SMBUS_READ_BYTE_DATA |
+				     I2C_FUNC_SMBUS_READ_WORD_DATA |
+				     I2C_FUNC_SMBUS_READ_BLOCK_DATA))
+		return -ENODEV;
+	ret = i2c_smbus_read_block_data(client, PMBUS_MFR_ID, buf);
+
+	if (ret < 0) {
+		dev_err(dev, "Failed to read PMBUS_MFR_ID\n");
+		return ret;
+	}
+
+	if (ret != 4 || strncmp(buf, "MBMC", 4)) {
+		buf[ret] = '\0';
+		dev_err(dev, "Manufacturer %s not supported\n", buf);
+		return -ENODEV;
+	}
+
+	ret = i2c_smbus_read_block_data(client, PMBUS_MFR_MODEL, buf);
+
+	if (ret < 0) {
+		dev_err(dev, "Failed to read PMBUS_MFR_MODEL\n");
+		return ret;
+	}
+
+	if (ret != 9 || strncmp(buf, "MB-PSU100", 9)) {
+		buf[ret] = '\0';
+		dev_err(dev, "Model %s not supported\n", buf);
+		return -ENODEV;
+	}
+
+	return pmbus_do_probe(client, &mb_psu100_info);
+}
+
+static const struct i2c_device_id mb_psu100_id[] = {
+	{ "mb_psu100" },
+	{}
+};
+MODULE_DEVICE_TABLE(i2c, mb_psu100_id);
+
+static const struct of_device_id mb_psu100_of_match[] = {
+	{ .compatible = "mbmc,mb-psu100" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, mb_psu100_of_match);
+
+static struct i2c_driver mb_psu100_driver = {
+	.driver = {
+		.name = "mb-psu100",
+		.of_match_table = of_match_ptr(mb_psu100_of_match),
+	},
+	.probe = mb_psu100_probe,
+	.id_table = mb_psu100_id,
+};
+
+module_i2c_driver(mb_psu100_driver);
+
+MODULE_AUTHOR("ccoliu <frgnd5433@gmail.com>");
+MODULE_DESCRIPTION("PMBus driver for the MB-PSU100 power supply");
+MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("PMBUS");
