@@ -7,6 +7,9 @@
 # - Our board DTS (board/mini-bmc/dts/aspeed/mini-bmc-ast2600.dts): the in-tree EVB DTS plus
 #   the MB-PSU100 node on i2c8. A kernel config fragment (board/mini-bmc/linux.fragment) turns
 #   on loadable modules and KUnit for its driver.
+# - mdev instead of a bare devtmpfs: at boot it loads the module of every device it finds (by
+#   modalias), so the mb_psu100 driver binds by itself. post-build.sh mounts debugfs at boot,
+#   where that driver puts fault_log.
 BR2_arm=y
 BR2_cortex_a7=y
 BR2_JLEVEL=4
@@ -17,7 +20,9 @@ BR2_GLOBAL_PATCH_DIR="board/aspeed/ast2600-evb/patches"
 BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
 BR2_TARGET_GENERIC_HOSTNAME="mini-bmc"
 BR2_TARGET_GENERIC_ISSUE="mini-bmc on QEMU ast2600-evb"
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
 BR2_SYSTEM_DHCP="eth0"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_MINI_BMC_PATH)/board/mini-bmc/post-build.sh"
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.16.7"
