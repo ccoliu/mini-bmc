@@ -289,7 +289,7 @@ includes the event, so a push cannot cancel the nightly dispatch.
 
 ## Platform layer (Weeks 5–10, planned)
 
-Status: Weeks 5 and 6 done (below); the rest is specification. Update this section as each week lands.
+Status: Weeks 5 to 7 done (below); the rest is specification. Update this section as each week lands.
 
 ### Week 5: the image boots and reads the board sensor
 
@@ -350,6 +350,40 @@ platform/scripts/run_qemu.sh -device mb-psu100,bus=aspeed.i2c.bus.8,address=0x58
   with a `system_reset` between tests, so `exit_reset` must restore every register, STATUS included.
   The qtests found two device bugs (OPERATION read as off; STATUS survived reset);
   `test_mixed_exponent_limit` was checked to fail without the hook.
+
+### Week 7: the mb_psu100 driver
+
+```
+platform/scripts/build_image.sh mb-psu100-rebuild   # after editing platform/driver/
+platform/scripts/build_image.sh linux-reconfigure   # after editing the board DTS or linux.fragment
+make -C platform/driver                             # quick build against Buildroot's kernel tree
+make -C platform/driver checkpatch                  # checkpatch.pl --strict; `sparse` runs C=2
+.venv/bin/pytest platform/tests                     # 23 boot tests, driver and KUnit included
+```
+
+- `platform/driver/mb_psu100.c`: `pmbus_driver_info` (one page, all `linear`, no STATUS_VOUT), a probe
+  that checks MFR_ID and MFR_MODEL (length and content) before `pmbus_do_probe()`, and the
+  `read_word_data` hook: `READ_TEMPERATURE_2` reads 0xD0 and re-encodes it as LINEAR11; the twelve
+  limits the chip lacks return `-ENXIO`, since they read as 0 and the core would show `in1_max = 0`.
+  `pmbus.h` is private to `drivers/hwmon/pmbus`, hence the `-I` in `Kbuild`.
+- The conversion (`mb_psu100.h`, shared with the test module) starts at exponent -7, where the mantissa
+  is the raw value, and shifts until it fits in 10 bits: exact up to 8 °C, never negative.
+- Fault log: `/sys/kernel/debug/i2c/i2c-8/8-0058/fault_log` (0-3, read from the chip on each open).
+- KUnit: separate module `mb_psu100_kunit`, run by loading it. `modprobe` succeeds even when a test
+  fails: read the KTAP lines in `dmesg`, as the boot test does. Both tests fail on a fixed exponent of -2.
+- Board DTS `br2-external/board/mini-bmc/dts/aspeed/mini-bmc-ast2600.dts`: includes the in-tree EVB DTS
+  and adds `psu@58` (`"mbmc,mb-psu100"`) under `&i2c8`. Since Linux 6.12 it must sit in the vendor
+  directory, so it goes in through `BR2_LINUX_KERNEL_CUSTOM_DTS_DIR`. `linux.fragment` turns on
+  `MODULES` (off in `aspeed_g5_defconfig`) and `KUNIT`.
+- At boot mdev loads the driver from the device's modalias; `post-build.sh` adds debugfs to `fstab`.
+- `run_qemu.sh` attaches the MB-PSU100 by default. The four `Unexpected stop during receive` lines QEMU
+  prints at probe are harmless: the core tries the optional block reads 0x9B-0x9E, the device answers
+  0xFF, and Linux rejects that as a length over 32 and stops.
+- **Known problem, first job of Week 8:** the PMBus core clears a fault after every alarm it reads as
+  set, and expects the chip to raise it again while the condition lasts. The QEMU device does not, and
+  reports PMBUS_REVISION 0, so the core uses CLEAR_FAULTS, which also wipes MFR_FAULT_LOG. At 110 °C,
+  `temp1_max_alarm` reads 1 and then `temp1_crit_alarm` reads 0. Loading the driver also sends
+  CLEAR_FAULTS.
 
 ### Goal
 
@@ -430,10 +464,11 @@ word**, which the core then decodes with the format of that sensor class (LINEAR
 temperature on this chip). So the driver sets `PMBUS_HAVE_TEMP2`, intercepts
 `PMBUS_READ_TEMPERATURE_2` (0x8E) in the hook, reads 0xD0 and **re-encodes the value as
 LINEAR11** before returning it; it does not return millidegrees. KUnit tests that encoding
-(round trip, rounding, negative values, the u16 range). Caveat checked in Linux 6.16
-`pmbus_core.c`: temp2's limit attributes use the same `OT_*_LIMIT` registers and the same
-`STATUS_TEMPERATURE` bits as temp1, so `temp2_*_alarm` would only mirror temp1. Week 7 decides
-between documenting that and hiding temp2's limits; fault tests use temp1.
+(round trip, rounding, negative values, the u16 range). Caveat (Linux 6.16
+`pmbus_core.c`, checked in the guest): temp2's limit attributes are temp1's `OT_*_LIMIT` registers, and
+the hook cannot hide them for temp2 only. `temp2_*_alarm` needs the OT bit of `STATUS_TEMPERATURE` *and*
+temp2 itself over the limit; the chip never compares the hotspot, so a hot hotspot alone raises no alarm.
+Documented rather than hidden; fault tests use temp1.
 QOM properties (all settable over QMP): `vin`, `vout`, `iout`, `temperature`, `hotspot`
 (milli-units), so a test can push a value over a limit and watch the STATUS bits follow.
 
@@ -500,8 +535,6 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
   filesystem, not under `/mnt/c`. GitHub runners have no KVM, so ARM emulation is TCG only:
   allow minutes for boot in CI timeouts, and cache the Buildroot output keyed on the defconfig
   and external tree.
-- How the board DTS adds the MB-PSU100 node (custom DTS that `#include`s the in-tree one, or a
-  kernel patch via `BR2_GLOBAL_PATCH_DIR`) is decided in Week 7.
 
 ## Conventions
 
@@ -527,7 +560,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 4 (stretch)** — nightly regression run scheduled by Coworkify; failed-log triage via a Codoctopus agent step (live: green run and refused dispatch; the red path with the model has only run against fake GitHub and model)
 - [x] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
 - [x] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU (patch series on v11.1.3, two framework hooks), 8 qtests
-- [ ] **Week 7** — platform: `mb_psu100` Linux PMBus driver, DT binding, KUnit
+- [x] **Week 7** — platform: `mb_psu100` Linux PMBus driver (temp2 hook, debugfs fault log), board DTS, KUnit; loaded at boot by mdev
 - [ ] **Week 8** — platform: fault injection over QMP, hwmon alarms
 - [ ] **Week 9** — platform: `sensord --backend hwmon` in the guest, bridged to redfishd; faults reach Redfish
 - [ ] **Week 10** — platform: CI job that boots QEMU and runs the end-to-end suite and DMTF validators

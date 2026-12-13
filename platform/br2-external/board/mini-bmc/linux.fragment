@@ -1,0 +1,6 @@
+# Applied on top of the kernel's aspeed_g5_defconfig (BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES).
+# aspeed_g5 builds everything in and turns loadable modules off; the mb_psu100 driver is an
+# out-of-tree module, and its KUnit tests run when that module loads.
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_KUNIT=y

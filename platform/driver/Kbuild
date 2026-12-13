@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+ccflags-y += -I$(srctree)/drivers/hwmon/pmbus
+obj-m := mb_psu100.o mb_psu100_kunit.o

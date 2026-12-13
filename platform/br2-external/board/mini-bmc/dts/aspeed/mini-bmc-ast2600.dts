@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * mini-bmc: the AST2600 EVB as QEMU's ast2600-evb machine models it, plus the fictional
+ * MB-PSU100 power supply that platform/scripts/run_qemu.sh attaches to I2C bus 8 at 0x58.
+ * The in-tree EVB description is included unchanged; only the PSU node is added.
+ */
+/* Copied next to the in-tree file (BR2_LINUX_KERNEL_CUSTOM_DTS_DIR), so a plain include works. */
+#include "aspeed-ast2600-evb.dts"
+
+/ {
+	model = "mini-bmc (AST2600 EVB)";
+};
+
+&i2c8 {
+	psu@58 {
+		compatible = "mbmc,mb-psu100";
+		reg = <0x58>;
+	};
+};
