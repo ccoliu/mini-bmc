@@ -22,11 +22,33 @@ static int mb_psu100_read_word_data(struct i2c_client *client, int page, int pha
 	int ret;
 
 	switch (reg) {
+	/*
+	 * temp2 is the hotspot. Its limits are temp1's (the same OT_*
+	 * registers), and the chip does not check the hotspot against
+	 * them: a hot hotspot alone raises no alarm.
+	 */
 	case PMBUS_READ_TEMPERATURE_2:
 		ret = pmbus_read_word_data(client, page, phase, MB_PSU100_MFR_READ_HOTSPOT);
 		if (ret < 0)
 			return ret;
 		return mb_psu100_hotspot_to_linear11(ret);
+	/*
+	 * Limits the chip does not implement: they read as 0, so without
+	 * this the core would create attributes such as in1_max = 0.
+	 */
+	case PMBUS_VIN_OV_WARN_LIMIT:
+	case PMBUS_VIN_OV_FAULT_LIMIT:
+	case PMBUS_VOUT_OV_WARN_LIMIT:
+	case PMBUS_VOUT_OV_FAULT_LIMIT:
+	case PMBUS_VOUT_UV_WARN_LIMIT:
+	case PMBUS_VOUT_UV_FAULT_LIMIT:
+	case PMBUS_IOUT_UC_FAULT_LIMIT:
+	case PMBUS_POUT_OP_WARN_LIMIT:
+	case PMBUS_POUT_OP_FAULT_LIMIT:
+	case PMBUS_POUT_MAX:
+	case PMBUS_UT_WARN_LIMIT:
+	case PMBUS_UT_FAULT_LIMIT:
+		return -ENXIO;
 	default:
 		return -ENODATA;
 	}
