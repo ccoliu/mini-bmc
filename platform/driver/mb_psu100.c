@@ -5,6 +5,7 @@
  * Copyright (c) 2026 ccoliu
  */
 
+#include <linux/debugfs.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
@@ -13,6 +14,7 @@
 #include "pmbus.h"
 
 #define MB_PSU100_MFR_READ_HOTSPOT 0xD0
+#define MB_PSU100_MFR_FAULT_LOG 0xD1
 
 static u16 mb_psu100_hotspot_to_linear11(u16 raw)
 {
@@ -42,6 +44,23 @@ static int mb_psu100_read_word_data(struct i2c_client *client, int page, int pha
 	}
 }
 
+static int mb_psu100_fault_log_get(void *data, u64 *val)
+{
+	struct i2c_client *client = data;
+
+	int ret;
+
+	ret = i2c_smbus_read_byte_data(client, MB_PSU100_MFR_FAULT_LOG);
+
+	if (ret < 0)
+		return ret;
+
+	*val = ret;
+	return 0;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(mb_psu100_fault_log_fops, mb_psu100_fault_log_get, NULL, "%llu\n");
+
 static struct pmbus_driver_info mb_psu100_info = {
 	.pages = 1,
 	.format[PSC_VOLTAGE_IN] = linear,
@@ -61,6 +80,7 @@ static int mb_psu100_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	u8 buf[I2C_SMBUS_BLOCK_MAX + 1];
+	struct dentry *dir;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter,
@@ -94,7 +114,17 @@ static int mb_psu100_probe(struct i2c_client *client)
 		return -ENODEV;
 	}
 
-	return pmbus_do_probe(client, &mb_psu100_info);
+	ret = pmbus_do_probe(client, &mb_psu100_info);
+	if (ret < 0)
+		return ret;
+
+	dir = pmbus_get_debugfs_dir(client);
+
+	if (!dir)
+		return 0;
+
+	debugfs_create_file_unsafe("fault_log", 0444, dir, client, &mb_psu100_fault_log_fops);
+	return 0;
 }
 
 static const struct i2c_device_id mb_psu100_id[] = {
