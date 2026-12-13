@@ -12,22 +12,10 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include "pmbus.h"
+#include "mb_psu100.h"
 
 #define MB_PSU100_MFR_READ_HOTSPOT 0xD0
 #define MB_PSU100_MFR_FAULT_LOG 0xD1
-
-static u16 mb_psu100_hotspot_to_linear11(u16 raw)
-{
-	int n = -7;
-	int y = raw;
-
-	while (y > 1023) {
-		n += 1;
-		y >>= 1;
-	}
-
-	return (u16)((n & 0x1F) << 11 | y);
-}
 
 static int mb_psu100_read_word_data(struct i2c_client *client, int page, int phase, int reg)
 {
