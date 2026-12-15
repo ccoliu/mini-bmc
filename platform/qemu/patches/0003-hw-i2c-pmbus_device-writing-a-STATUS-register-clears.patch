@@ -1,0 +1,87 @@
+From eaa97d219c271172dafe522732d8938e5ed5055e Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@gmail.com>
+Date: Tue, 15 Dec 2026 15:27:39 +0800
+Subject: [PATCH 3/5] hw/i2c/pmbus_device: writing a STATUS register clears the
+ bits written
+
+A write to a STATUS_* register stored the value. For a host that clears
+one fault by writing its bit, as Linux does with parts of PMBus 1.2 and
+later, that is the opposite: the bit written stays set and every other
+one is lost, and a host could raise faults that never happened.
+
+Clear the bits that are written as 1 and leave the others alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: ccoliu <frgnd5433@gmail.com>
+---
+ hw/i2c/pmbus_device.c | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/hw/i2c/pmbus_device.c b/hw/i2c/pmbus_device.c
+index b416e9af75..9e9071ddc6 100644
+--- a/hw/i2c/pmbus_device.c
++++ b/hw/i2c/pmbus_device.c
+@@ -1760,16 +1760,16 @@ static int pmbus_write_data(SMBusDevice *smd, uint8_t *buf, uint8_t len)
+         break;
+ 
+     case PMBUS_STATUS_BYTE:               /* R/W byte */
+-        pmdev->pages[index].status_word = pmbus_receive8(pmdev);
++        pmdev->pages[index].status_word &= ~pmbus_receive8(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_WORD:               /* R/W word */
+-        pmdev->pages[index].status_word = pmbus_receive16(pmdev);
++        pmdev->pages[index].status_word &= ~pmbus_receive16(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_VOUT:               /* R/W byte */
+         if (pmdev->pages[index].page_flags & PB_HAS_VOUT) {
+-            pmdev->pages[index].status_vout = pmbus_receive8(pmdev);
++            pmdev->pages[index].status_vout &= ~pmbus_receive8(pmdev);
+         } else {
+             goto passthrough;
+         }
+@@ -1777,34 +1777,34 @@ static int pmbus_write_data(SMBusDevice *smd, uint8_t *buf, uint8_t len)
+ 
+     case PMBUS_STATUS_IOUT:               /* R/W byte */
+         if (pmdev->pages[index].page_flags & PB_HAS_IOUT) {
+-            pmdev->pages[index].status_iout = pmbus_receive8(pmdev);
++            pmdev->pages[index].status_iout &= ~pmbus_receive8(pmdev);
+         } else {
+             goto passthrough;
+         }
+         break;
+ 
+     case PMBUS_STATUS_INPUT:              /* R/W byte */
+-        pmdev->pages[index].status_input = pmbus_receive8(pmdev);
++        pmdev->pages[index].status_input &= ~pmbus_receive8(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_TEMPERATURE:        /* R/W byte */
+         if (pmdev->pages[index].page_flags & PB_HAS_TEMPERATURE) {
+-            pmdev->pages[index].status_temperature = pmbus_receive8(pmdev);
++            pmdev->pages[index].status_temperature &= ~pmbus_receive8(pmdev);
+         } else {
+             goto passthrough;
+         }
+         break;
+ 
+     case PMBUS_STATUS_CML:                /* R/W byte */
+-        pmdev->pages[index].status_cml = pmbus_receive8(pmdev);
++        pmdev->pages[index].status_cml &= ~pmbus_receive8(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_OTHER:              /* R/W byte */
+-        pmdev->pages[index].status_other = pmbus_receive8(pmdev);
++        pmdev->pages[index].status_other &= ~pmbus_receive8(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_MFR_SPECIFIC:        /* R/W byte */
+-        pmdev->pages[index].status_mfr_specific = pmbus_receive8(pmdev);
++        pmdev->pages[index].status_mfr_specific &= ~pmbus_receive8(pmdev);
+         break;
+ 
+     case PMBUS_STATUS_FANS_1_2:           /* R/W byte */
+-- 
+2.34.1
+

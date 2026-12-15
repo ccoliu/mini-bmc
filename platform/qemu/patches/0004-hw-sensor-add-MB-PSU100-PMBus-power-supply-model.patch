@@ -1,7 +1,7 @@
-From bd17e139e4c09da0074707f7941cc7c09e3c4ca8 Mon Sep 17 00:00:00 2001
-From: ccoliu <frgnd5433@hotmail.com.tw>
-Date: Tue, 8 Dec 2026 21:46:07 +0800
-Subject: [PATCH 3/4] hw/sensor: add MB-PSU100 PMBus power supply model
+From 58609cef9bda5ed4dc1028bcf0f4de7db25324dc Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@gmail.com>
+Date: Tue, 15 Dec 2026 15:27:39 +0800
+Subject: [PATCH 4/5] hw/sensor: add MB-PSU100 PMBus power supply model
 
 A fictional single-rail PMBus 1.3 power supply, for exercising a Linux
 PMBus driver on an emulated BMC: standard commands plus two
@@ -21,7 +21,11 @@ Limits and status: OT 105/90 C, IOUT_OC 40/35 A, VIN_UV 10.8/11.4 V
 with STATUS_TEMPERATURE / STATUS_IOUT / STATUS_INPUT and STATUS_WORD
 bits latched until CLEAR_FAULTS. MFR_FAULT_LOG (0xD1) holds the first
 fault since CLEAR_FAULTS (1 OT, 2 OC, 3 VIN UV), reset through the
-clear_faults hook.
+clear_faults hook, which then runs the limit checks again: a fault still
+present is raised again at once, as on real parts (Linux clears each
+alarm it reads and relies on that). PMBUS_REVISION is 1.3, so Linux
+clears the one STATUS bit behind an alarm instead of sending
+CLEAR_FAULTS, and the fault log survives reading the alarms.
 
 Unknown commands are ACKed (SMBus cannot NACK here), read as 0xFF and
 set STATUS_CML bit 7 and the CML bit of STATUS_WORD. The device sets
@@ -29,16 +33,16 @@ PB_STATUS_CML itself rather than calling pmbus_cml_error(), which ORs
 the PMBUS_STATUS_CML command code (0x7E) into STATUS_WORD.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+Signed-off-by: ccoliu <frgnd5433@gmail.com>
 ---
  hw/sensor/Kconfig     |   5 +
- hw/sensor/mb_psu100.c | 456 ++++++++++++++++++++++++++++++++++++++++++
+ hw/sensor/mb_psu100.c | 460 ++++++++++++++++++++++++++++++++++++++++++
  hw/sensor/meson.build |   1 +
- 3 files changed, 462 insertions(+)
+ 3 files changed, 466 insertions(+)
  create mode 100644 hw/sensor/mb_psu100.c
 
 diff --git a/hw/sensor/Kconfig b/hw/sensor/Kconfig
-index bc6331b..0c057e7 100644
+index bc6331b4ab..0c057e77ca 100644
 --- a/hw/sensor/Kconfig
 +++ b/hw/sensor/Kconfig
 @@ -43,3 +43,8 @@ config ISL_PMBUS_VR
@@ -52,10 +56,10 @@ index bc6331b..0c057e7 100644
 +    default y if PMBUS
 diff --git a/hw/sensor/mb_psu100.c b/hw/sensor/mb_psu100.c
 new file mode 100644
-index 0000000..9743a92
+index 0000000000..da17d2a1f7
 --- /dev/null
 +++ b/hw/sensor/mb_psu100.c
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,460 @@
 +/*
 + * MB-PSU100 PMBus power supply model (fictional part)
 + *
@@ -87,6 +91,8 @@ index 0000000..9743a92
 +#define MB_PSU100_FAULT_OC 2
 +#define MB_PSU100_FAULT_VIN_UV 3
 +#define MB_PSU100_HOTSPOT_SCALE 128     /* 1/128 °C per LSB */
++
++#define MB_PSU100_PMBUS_REVISION 0x33
 +
 +typedef struct MB_PSU100State {
 +    PMBusDevice parent;
@@ -227,6 +233,7 @@ index 0000000..9743a92
 +{
 +    MB_PSU100State *s = MB_PSU100(pmdev);
 +    s->fault_log = 0;
++    mb_psu100_check_limits(pmdev);
 +}
 +
 +static void mb_psu100_exit_reset(Object *obj, ResetType type)
@@ -238,6 +245,7 @@ index 0000000..9743a92
 +    s->hotspot = 55 * MB_PSU100_HOTSPOT_SCALE;
 +    s->fault_log = 0;
 +    pmdev->capability = 0x20;
++    page->revision = MB_PSU100_PMBUS_REVISION;
 +    page->operation = PB_OP_ON;
 +    page->mfr_id = "MBMC";
 +    page->mfr_model = "MB-PSU100";
@@ -513,7 +521,7 @@ index 0000000..9743a92
 +
 +type_init(mb_psu100_register_types)
 diff --git a/hw/sensor/meson.build b/hw/sensor/meson.build
-index 420fdc3..c8bb540 100644
+index 420fdc3359..c8bb540a7b 100644
 --- a/hw/sensor/meson.build
 +++ b/hw/sensor/meson.build
 @@ -8,3 +8,4 @@ system_ss.add(when: 'CONFIG_MAX34451', if_true: files('max34451.c'))
