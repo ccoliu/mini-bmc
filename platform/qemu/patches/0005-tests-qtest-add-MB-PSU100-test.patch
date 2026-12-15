@@ -1,30 +1,32 @@
-From e23212ea1b46bae53fed137224abe6e3d018742d Mon Sep 17 00:00:00 2001
-From: ccoliu <frgnd5433@hotmail.com.tw>
-Date: Tue, 8 Dec 2026 21:46:07 +0800
-Subject: [PATCH 4/4] tests/qtest: add MB-PSU100 test
+From 52add1d536db60c68c20be947ecaee646c0a8005 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@gmail.com>
+Date: Tue, 15 Dec 2026 15:27:39 +0800
+Subject: [PATCH 5/5] tests/qtest: add MB-PSU100 test
 
-qos test on the imx25-pdk I2C bus: reset values of every register,
+Ten qos tests on the imx25-pdk I2C bus: reset values of every register,
 QMP-set readings read back over I2C, the three limit pairs (warning,
 fault, latching, one-byte CLEAR_FAULTS, STATUS_BYTE bits on faults
 only), limits written with other exponents (fails without the
-check_limits hook), the first-fault log, unknown commands (STATUS_WORD
-must equal exactly the CML bit) and the read-only VOUT_MODE. Expected
-words are written out by hand, not computed with the device's encoder.
+check_limits hook), the first-fault log, faults raised again by
+CLEAR_FAULTS while still present, a STATUS write clearing only the bits
+written, unknown commands (STATUS_WORD must equal exactly the CML bit)
+and the read-only VOUT_MODE. Expected words are written out by hand, not
+computed with the device's encoder.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+Signed-off-by: ccoliu <frgnd5433@gmail.com>
 ---
- tests/qtest/mb_psu100-test.c | 397 +++++++++++++++++++++++++++++++++++
+ tests/qtest/mb_psu100-test.c | 444 +++++++++++++++++++++++++++++++++++
  tests/qtest/meson.build      |   1 +
- 2 files changed, 398 insertions(+)
+ 2 files changed, 445 insertions(+)
  create mode 100644 tests/qtest/mb_psu100-test.c
 
 diff --git a/tests/qtest/mb_psu100-test.c b/tests/qtest/mb_psu100-test.c
 new file mode 100644
-index 0000000..07b42da
+index 0000000000..7ae9db1101
 --- /dev/null
 +++ b/tests/qtest/mb_psu100-test.c
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,444 @@
 +/*
 + * QTest for the MB-PSU100 PMBus power supply model
 + *
@@ -161,6 +163,9 @@ index 0000000..07b42da
 +
 +    i2c_value = mb_psu100_i2c_get16(i2cdev, PMBUS_STATUS_WORD);
 +    g_assert_cmphex(i2c_value, ==, 0x0000);
++
++    i2c_value = i2c_get8(i2cdev, PMBUS_REVISION);
++    g_assert_cmphex(i2c_value, ==, 0x33);
 +}
 +
 +
@@ -335,8 +340,8 @@ index 0000000..07b42da
 +    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
 +    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
 +
-+    mb_psu100_clear_faults(i2cdev);
 +    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    mb_psu100_clear_faults(i2cdev);
 +    mb_psu100_i2c_set16(i2cdev, PMBUS_OT_WARN_LIMIT, 0x082d);
 +    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
 +    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
@@ -399,6 +404,46 @@ index 0000000..07b42da
 +    g_assert_true((i2c_value & PB_CML_FAULT_INVALID_CMD) != 0);
 +}
 +
++static void test_fault_reasserts(void *obj, void *data, QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint8_t i2c_byte;
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 110000);
++    mb_psu100_clear_faults(i2cdev);
++
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) != 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) != 0);
++    i2c_byte = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_byte, ==, MB_PSU100_FAULT_OT);
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    mb_psu100_clear_faults(i2cdev);
++
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) == 0);
++    i2c_byte = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_byte, ==, 0);
++}
++
++static void test_status_write_clears(void *obj, void *data,
++    QGuestAllocator *alloc)
++{
++    QI2CDevice *i2cdev = (QI2CDevice *)obj;
++    uint8_t i2c_byte;
++
++    qmp_mb_psu100_set(TEST_ID, "temperature", 110000);
++    qmp_mb_psu100_set(TEST_ID, "temperature", 45000);
++    i2c_set8(i2cdev, PMBUS_STATUS_TEMPERATURE, PB_STATUS_OT_WARN);
++
++    i2c_byte = i2c_get8(i2cdev, PMBUS_STATUS_TEMPERATURE);
++    g_assert_true((i2c_byte & PB_STATUS_OT_WARN) == 0);
++    g_assert_true((i2c_byte & PB_STATUS_OT_FAULT) != 0);
++    i2c_byte = i2c_get8(i2cdev, MB_PSU100_MFR_FAULT_LOG);
++    g_assert_cmpuint(i2c_byte, ==, MB_PSU100_FAULT_OT);
++}
 +
 +static void mb_psu100_register_nodes(void)
 +{
@@ -419,11 +464,15 @@ index 0000000..07b42da
 +        test_mixed_exponent_limit, NULL);
 +    qos_add_test("test_fault_log", "mb-psu100", test_fault_log, NULL);
 +    qos_add_test("test_unknown_cmd", "mb-psu100", test_unknown_cmd, NULL);
++    qos_add_test("test_fault_reasserts", "mb-psu100",
++        test_fault_reasserts, NULL);
++    qos_add_test("test_status_write_clears", "mb-psu100",
++        test_status_write_clears, NULL);
 +}
 +
 +libqos_init(mb_psu100_register_nodes);
 diff --git a/tests/qtest/meson.build b/tests/qtest/meson.build
-index 78b3010..4d53b0c 100644
+index 78b3010649..4d53b0cc5b 100644
 --- a/tests/qtest/meson.build
 +++ b/tests/qtest/meson.build
 @@ -317,6 +317,7 @@ qos_test_ss.add(

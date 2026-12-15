@@ -24,10 +24,11 @@ Readings are QOM properties in milli-units, settable over QMP:
 |---|---|
 | 0001 `pmbus_device`: `check_limits` hook | Lets a device replace the framework's limit checks |
 | 0002 `pmbus_device`: `clear_faults` hook | Lets a device clear its own fault state on CLEAR_FAULTS |
-| 0003 `hw/sensor`: MB-PSU100 model | The device: registers, limits, status bits, fault log |
-| 0004 `tests/qtest`: MB-PSU100 test | Register-level tests, no guest needed |
+| 0003 `pmbus_device`: write-1-to-clear STATUS | A STATUS write clears the bits written instead of storing the value |
+| 0004 `hw/sensor`: MB-PSU100 model | The device: registers, limits, status bits, fault log |
+| 0005 `tests/qtest`: MB-PSU100 test | Register-level tests, no guest needed |
 
-The commit message of each patch explains it in full; 0003 lists every register and default.
+The commit message of each patch explains it in full; 0004 lists every register and default.
 
 ## Design decisions
 
@@ -56,6 +57,15 @@ bug, still in QEMU master).
 **MFR_FAULT_LOG keeps the first fault** since the last CLEAR_FAULTS, which points at the root
 cause; faults detected in the same check are logged in the order OT, OC, VIN UV.
 
+**Clearing faults the way Linux does** (Week 8). Linux's PMBus core clears the fault behind every
+alarm it reads as set and counts on the chip raising it again while the condition lasts. So the
+`clear_faults` hook runs the limit checks again after clearing. The device reports PMBus 1.3
+(PMBUS_REVISION 0x33): Linux then clears an alarm by writing its bit to the STATUS register rather
+than sending CLEAR_FAULTS, which would also wipe the fault log. QEMU stored such a write as the
+new value, so writing OT_WARN cleared OT_FAULT and left OT_WARN set; patch 0003 makes the STATUS
+registers write-1-to-clear. That looks like another upstream bug; to be checked against the PMBus
+specification before it is reported. STATUS_WORD's summary bits stay set until CLEAR_FAULTS.
+
 ## Tests
 
 ```
@@ -65,7 +75,7 @@ QTEST_QEMU_BINARY=./qemu-system-arm ./tests/qtest/qos-test \
     -p /arm/imx25-pdk/imx.i2c/i2c-bus/mb-psu100/mb-psu100-tests
 ```
 
-Eight qos tests on the imx25-pdk I2C bus (the ast2600 controller has no qos driver). Expected
+Ten qos tests on the imx25-pdk I2C bus (the ast2600 controller has no qos driver). Expected
 register words are written out by hand, not computed with the device's encoder.
 `test_mixed_exponent_limit` was checked to fail with the `check_limits` hook removed. Writing the
 tests found two device bugs: OPERATION read as off, and STATUS survived a reset.

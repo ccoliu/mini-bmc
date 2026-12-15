@@ -289,7 +289,7 @@ includes the event, so a push cannot cancel the nightly dispatch.
 
 ## Platform layer (Weeks 5–10, planned)
 
-Status: Weeks 5 to 7 done (below); the rest is specification. Update this section as each week lands.
+Status: Weeks 5 to 8 done (below); the rest is specification. Update this section as each week lands.
 
 ### Week 5: the image boots and reads the board sensor
 
@@ -379,11 +379,34 @@ make -C platform/driver checkpatch                  # checkpatch.pl --strict; `s
 - `run_qemu.sh` attaches the MB-PSU100 by default. The four `Unexpected stop during receive` lines QEMU
   prints at probe are harmless: the core tries the optional block reads 0x9B-0x9E, the device answers
   0xFF, and Linux rejects that as a length over 32 and stops.
-- **Known problem, first job of Week 8:** the PMBus core clears a fault after every alarm it reads as
-  set, and expects the chip to raise it again while the condition lasts. The QEMU device does not, and
-  reports PMBUS_REVISION 0, so the core uses CLEAR_FAULTS, which also wipes MFR_FAULT_LOG. At 110 °C,
-  `temp1_max_alarm` reads 1 and then `temp1_crit_alarm` reads 0. Loading the driver also sends
-  CLEAR_FAULTS.
+- Found here and fixed in Week 8: reading alarms lost faults (the second alarm read 0 at 110 °C) and
+  wiped MFR_FAULT_LOG. Loading the driver sends CLEAR_FAULTS, so the log starts empty.
+
+### Week 8: faults over QMP reach hwmon
+
+```
+platform/scripts/qmp_inject.py temperature 110000   # set a reading of the running QEMU (milli-units)
+platform/scripts/qmp_inject.py temperature          # print it
+.venv/bin/pytest platform/tests                     # 31: boot tests and fault tests
+```
+
+- `qmp_inject.py`: QMP over the socket `run_qemu.sh` now opens (`QMP_SOCKET`, default
+  `~/.cache/mini-bmc-platform/qmp.sock`): greeting, `qmp_capabilities`, one JSON command per line,
+  asynchronous events skipped. `QMPInject` is also what the tests use. A refused value exits 1.
+- Linux's PMBus core clears the fault behind each alarm it reads as set, and relies on the chip
+  raising it again while the condition lasts. The device's `clear_faults` hook now re-runs the limit
+  checks, and the device reports PMBUS_REVISION 1.3, so Linux clears one STATUS bit per alarm
+  instead of sending CLEAR_FAULTS (which also wipes MFR_FAULT_LOG). That needed a fifth patch:
+  QEMU stored a STATUS write as the value, so writing OT_WARN cleared OT_FAULT and kept OT_WARN;
+  STATUS registers are now write-1-to-clear. Probably another upstream bug: check the PMBus
+  specification before reporting it. STATUS_WORD's summary bits stay set until CLEAR_FAULTS.
+- Latching, as PMBus requires: a bit set stays set after the reading recovers, until it is cleared
+  with the condition gone. So clear after restoring the readings (the fixtures do).
+- `platform/tests/test_faults.py` (8): warning and fault for OT, OC and VIN UV, both alarm read
+  orders, the first fault surviving alarm reads and `sensors`, CLEAR_FAULTS while still hot and
+  after, and the documented hotspot limitation. 6 of them fail on the Week 7 QEMU. Shared harness in
+  `guest.py` and `conftest.py`: one boot per test module, each with its own QMP socket.
+- The QEMU series is now five patches (`mb-psu100-v2` in `~/qemu-dev`; `mb-psu100-w8` keeps the steps).
 
 ### Goal
 
@@ -441,7 +464,8 @@ Redfish client
 | 0x4F / 0x51 | OT_FAULT/WARN_LIMIT | LINEAR11 | default 105 °C / 90 °C |
 | 0x58 / 0x59 | VIN_UV_WARN/FAULT_LIMIT | LINEAR11 | default 11.4 V / 10.8 V (−5 % / −10 %); fault when READ_VIN falls below |
 | 0x78 / 0x79 | STATUS_BYTE / STATUS_WORD | byte / word | standard bits |
-| 0x7B / 0x7C / 0x7D | STATUS_IOUT / STATUS_INPUT / STATUS_TEMPERATURE | byte | warn and fault bits |
+| 0x98 | PMBUS_REVISION | byte | 0x33 (1.3): Linux clears single STATUS bits, not the whole chip |
+| 0x7B / 0x7C / 0x7D | STATUS_IOUT / STATUS_INPUT / STATUS_TEMPERATURE | byte | warn and fault bits; writing 1 clears a bit |
 | 0x7E | STATUS_CML | byte | bit 7: invalid or unsupported command |
 | 0x88 | READ_VIN | LINEAR11 | nominal 12.0 V |
 | 0x8B | READ_VOUT | LINEAR16 | nominal 1.0 V |
@@ -561,7 +585,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 5** — platform: Buildroot image for QEMU `ast2600-evb`, boots and reads the board's TMP105 through hwmon
 - [x] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU (patch series on v11.1.3, two framework hooks), 8 qtests
 - [x] **Week 7** — platform: `mb_psu100` Linux PMBus driver (temp2 hook, debugfs fault log), board DTS, KUnit; loaded at boot by mdev
-- [ ] **Week 8** — platform: fault injection over QMP, hwmon alarms
+- [x] **Week 8** — platform: fault injection over QMP (`qmp_inject.py`), hwmon alarms and fault log; QEMU device clears faults the way Linux expects
 - [ ] **Week 9** — platform: `sensord --backend hwmon` in the guest, bridged to redfishd; faults reach Redfish
 - [ ] **Week 10** — platform: CI job that boots QEMU and runs the end-to-end suite and DMTF validators
 

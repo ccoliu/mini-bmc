@@ -1,7 +1,7 @@
-From 3b30e7a34d4b0b7683c4f46af8ed40d395e81924 Mon Sep 17 00:00:00 2001
-From: ccoliu <frgnd5433@hotmail.com.tw>
-Date: Tue, 8 Dec 2026 21:46:07 +0800
-Subject: [PATCH 2/4] hw/i2c/pmbus_device: add a clear_faults class hook
+From 27896798e9f05ef0316cb0983c98cb3c0140ae38 Mon Sep 17 00:00:00 2001
+From: ccoliu <frgnd5433@gmail.com>
+Date: Tue, 15 Dec 2026 15:27:39 +0800
+Subject: [PATCH 2/5] hw/i2c/pmbus_device: add a clear_faults class hook
 
 CLEAR_FAULTS is a one-byte send that the framework handles and returns
 from before passthrough, so a device never sees it and cannot clear
@@ -12,14 +12,14 @@ Add an optional clear_faults class hook, called after the standard
 STATUS_* registers are cleared; it adds to that, it does not replace it.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Signed-off-by: ccoliu <frgnd5433@hotmail.com.tw>
+Signed-off-by: ccoliu <frgnd5433@gmail.com>
 ---
  hw/i2c/pmbus_device.c         | 5 +++++
  include/hw/i2c/pmbus_device.h | 8 ++++++++
  2 files changed, 13 insertions(+)
 
 diff --git a/hw/i2c/pmbus_device.c b/hw/i2c/pmbus_device.c
-index 6b0b62f..b416e9a 100644
+index 6b0b62fd78..b416e9af75 100644
 --- a/hw/i2c/pmbus_device.c
 +++ b/hw/i2c/pmbus_device.c
 @@ -1194,6 +1194,8 @@ passthough:
@@ -42,7 +42,7 @@ index 6b0b62f..b416e9a 100644
  
  /*
 diff --git a/include/hw/i2c/pmbus_device.h b/include/hw/i2c/pmbus_device.h
-index bbd0f9c..1966338 100644
+index bbd0f9cce3..1966338a21 100644
 --- a/include/hw/i2c/pmbus_device.h
 +++ b/include/hw/i2c/pmbus_device.h
 @@ -282,6 +282,14 @@ struct PMBusDeviceClass {

@@ -70,7 +70,8 @@ def main():
     parser.add_argument(
         "--socket",
         default=os.environ.get("QMP_SOCKET", DEFAULT_SOCKET),
-        help="QMP socket of the QEMU to talk to (default: $QMP_SOCKET or ~/.cache/mini-bmc-platform/qmp.sock)",
+        help="QMP socket of the QEMU to talk to "
+        "(default: $QMP_SOCKET or ~/.cache/mini-bmc-platform/qmp.sock)",
     )
     args = parser.parse_args()
     try:
