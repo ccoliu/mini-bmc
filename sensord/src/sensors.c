@@ -5,12 +5,12 @@
 
 static const struct sensor defaults[SENSOR_COUNT] = {
     /* name          kind          unit    nominal jitter lower_crit  upper_warn upper_crit */
-    { "cpu_temp",   SENSOR_TEMP,  "C",    45.0,   0.5,   -INFINITY,  85.0,      95.0,     0, FAULT_NONE, 0 },
-    { "gpu_temp",   SENSOR_TEMP,  "C",    50.0,   0.5,   -INFINITY,  83.0,      93.0,     0, FAULT_NONE, 0 },
-    { "inlet_temp", SENSOR_TEMP,  "C",    24.0,   0.2,   -INFINITY,  35.0,      40.0,     0, FAULT_NONE, 0 },
-    { "fan1_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0 },
-    { "fan2_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0 },
-    { "psu_watts",  SENSOR_POWER, "W",    350.0,  10.0,  -INFINITY,  750.0,     800.0,    0, FAULT_NONE, 0 },
+    { "cpu_temp",   SENSOR_TEMP,  "C",    45.0,   0.5,   -INFINITY,  85.0,      95.0,     0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "gpu_temp",   SENSOR_TEMP,  "C",    50.0,   0.5,   -INFINITY,  83.0,      93.0,     0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "inlet_temp", SENSOR_TEMP,  "C",    24.0,   0.2,   -INFINITY,  35.0,      40.0,     0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "fan1_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "fan2_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "psu_watts",  SENSOR_POWER, "W",    350.0,  10.0,  -INFINITY,  750.0,     800.0,    0, FAULT_NONE, 0, STATUS_OK, 0 },
 };
 
 /* Degrees above the critical threshold that an overtemp fault drives a sensor to. */
@@ -100,6 +100,8 @@ enum sensor_status sensor_status(const struct sensor *s) // 判斷 sensor 的狀
 {
     if (s->fault == FAULT_DISCONNECTED || isnan(s->value)) // 若斷線或值為 NAN
         return STATUS_UNAVAILABLE;
+    if (s->from_hwmon)
+        return s->hw_status;
     if (s->value >= s->upper_crit || s->value <= s->lower_crit) // 若超過上下限
         return STATUS_CRITICAL;
     if (s->value >= s->upper_warn) // 若超過上限

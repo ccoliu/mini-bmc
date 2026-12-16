@@ -27,13 +27,15 @@ struct sensor {
     enum sensor_kind kind;
     const char *unit;
     double nominal;
-    double jitter;     /* max per-step random deviation */
-    double lower_crit; /* -INFINITY if unused */
-    double upper_warn; /* INFINITY if unused */
-    double upper_crit; /* INFINITY if unused */
+    double jitter;                  /* max per-step random deviation */
+    double lower_crit;              /* -INFINITY if unused */
+    double upper_warn;              /* INFINITY if unused */
+    double upper_crit;              /* INFINITY if unused */
     double value;
     enum fault_mode fault;
-    unsigned unchanged_ticks; /* consecutive ticks with an identical value, capped */
+    unsigned unchanged_ticks;       /* consecutive ticks with an identical value, capped */
+    enum sensor_status hw_status;   /* set by hwmon_update() from the alarm files */
+    int from_hwmon;                 /* non-zero: sensor_status() returns hw_status */
 };
 
 #define SENSOR_COUNT 6
