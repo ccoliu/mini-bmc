@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "hwmon.h"
 #include "protocol.h"
 #include "sensors.h"
 
@@ -307,11 +308,15 @@ int server_run(const struct server_config *cfg)
         perror("sensord: sigaction");
         return 1;
     }
+
+    sensors_init(&set, cfg->seed);
+    if (cfg->hwmon_root != NULL && hwmon_update(&set, cfg->hwmon_root) != 0) {
+        fprintf(stderr, "sensord: cannot read hwmon root %s\n", cfg->hwmon_root);
+        return 1;
+    }
     listen_fd = open_listener(cfg->socket_path); // 打開監聽 Socket
     if (listen_fd < 0) // 若失敗
         return 1;
-
-    sensors_init(&set, cfg->seed); // 初始化 sensor
     for (size_t i = 0; i < MAX_CLIENTS; i++) // 遍歷所有客戶端
         clients[i].fd = -1; // 設定為未連線
     for (size_t i = 0; i < MAX_REJECTS; i++)
@@ -361,7 +366,10 @@ int server_run(const struct server_config *cfg)
 
         now = now_ms(); // 更新當前時間
         if (now >= next_tick) { // 若當前時間大於下一次 tick 時間
-            sensors_tick(&set); // 執行 tick
+            if (cfg->hwmon_root != NULL)
+                hwmon_update(&set, cfg->hwmon_root);
+            else
+                sensors_tick(&set);
             next_tick = now - next_tick >= cfg->tick_ms ? now + cfg->tick_ms
                                                          : next_tick + cfg->tick_ms;
         }
