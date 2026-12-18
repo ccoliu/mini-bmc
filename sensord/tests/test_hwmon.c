@@ -76,6 +76,7 @@ static void test_reads_and_scales_values(void)
     put("hwmon1/power1_input", "20000000\n");
 
     TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+    TEST_ASSERT_TRUE(set.hwmon);
 
     struct sensor *cpu = sensors_find(&set, "cpu_temp");
     TEST_ASSERT_EQUAL_DOUBLE(45.0, cpu->value);

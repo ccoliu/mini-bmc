@@ -91,6 +91,10 @@ size_t protocol_handle(struct sensor_set *set, const char *line, char *out, size
     }
 
     if (strcmp(cmd, "inject_fault") == 0) { // 若指令為 inject_fault
+        if (set->hwmon) {
+            return protocol_error("unsupported_in_hwmon_mode", out, cap);
+        }
+
         const char *mode_name = json_get(&req, "mode"); // 取得 mode
         enum fault_mode mode;
 
@@ -108,6 +112,9 @@ size_t protocol_handle(struct sensor_set *set, const char *line, char *out, size
     }
 
     if (strcmp(cmd, "clear_faults") == 0) { // 若指令為 clear_faults
+        if (set->hwmon) {
+            return protocol_error("unsupported_in_hwmon_mode", out, cap);
+        }
         sensors_clear_faults(set); // 清除所有 fault
         jb_raw(&b, "{\"ok\":true}"); // 回傳 ok
         return finish(&b, out, cap);

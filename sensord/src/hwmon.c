@@ -92,6 +92,8 @@ int hwmon_update(struct sensor_set *set, const char *root)
     }
     closedir(d);
 
+    set->hwmon = 1;
+
     for (int i = 0; i < SENSOR_COUNT; i++) {
         set->s[i].from_hwmon = 1;
         set->s[i].value = NAN;

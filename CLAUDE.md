@@ -77,9 +77,12 @@ Source modules (`sensord/src/`):
 ### Interface
 
 - Transport: newline-delimited JSON over a Unix domain socket.
-  Path from `--socket`, else `SENSORD_SOCKET`, else `/tmp/sensord.sock`.
-  Other knobs: `--seed`/`SENSORD_SEED` (PRNG seed, for reproducible runs),
-  `--tick-ms`/`SENSORD_TICK_MS` (simulation step, default 1000 ms).
+  Path from `-s`, else `SENSORD_SOCKET`, else `/tmp/sensord.sock`.
+  Other knobs: `-S`/`SENSORD_SEED` (PRNG seed, for reproducible runs),
+  `-t`/`SENSORD_TICK_MS` (tick, default 1000 ms), `-b`/`SENSORD_BACKEND` (`sim`, the default, or
+  `hwmon`), `-r`/`SENSORD_HWMON_ROOT` (default `/sys/class/hwmon`). In hwmon mode each tick reads
+  sysfs instead of simulating, the first read happens before the socket exists, and a root that
+  cannot be opened exits with status 1.
 - Sensors: `cpu_temp`, `gpu_temp`, `inlet_temp` (°C), `fan1_rpm`, `fan2_rpm` (RPM), `psu_watts` (W).
 - Requests (one JSON object per line; request values must be strings):
   - `{"cmd": "read_all"}` → `{"ok": true, "sensors": [{"name": "...", "value": 42.0, "unit": "C", "status": "ok", "stuck": false}, ...]}`
@@ -102,7 +105,9 @@ Source modules (`sensord/src/`):
 - Errors: `{"ok": false, "error": "<code>"}`, never a crash. Codes:
   `bad_request` (not a flat JSON object of strings), `missing_field`, `unknown_cmd`,
   `unknown_sensor`, `unknown_mode`, `invalid_fault_for_sensor`, `line_too_long` (> 1023 bytes;
-  the rest of that line is discarded, the connection stays open).
+  the rest of that line is discarded, the connection stays open), `unsupported_in_hwmon_mode`
+  (`inject_fault` and `clear_faults` in hwmon mode, checked before anything else in the request;
+  `clear_faults` would otherwise reset hardware readings to the simulated nominal values).
 - When all client slots are taken, a new connection gets `too_many_clients`, then is
   half-closed (`shutdown(SHUT_WR)`) and kept up to 1 s (at most 4 such connections), so a
   client that writes its request late still reads the reply instead of getting `EPIPE`.
@@ -447,7 +452,7 @@ Redfish client
   host could not easily reach the socket inside the named volume, and nothing is published on the
   host network. No auth on the TCP hop: it never leaves the `qemu` service's network namespace.
 - **Fault injection moves to QEMU.** In hwmon mode `sensord` cannot change hardware;
-  `inject_fault` returns `unsupported_in_hwmon_mode`. Faults are set on the device model through
+  `inject_fault` and `clear_faults` return `unsupported_in_hwmon_mode`. Faults are set on the device model through
   QMP (`qom-set /machine/peripheral/psu0 <property> <value>`), wrapped by
   `platform/scripts/qmp_inject.py`.
 - **Licensing.** `platform/driver/` and `platform/qemu/patches/` are GPL-2.0 (kernel and QEMU

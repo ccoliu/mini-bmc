@@ -45,6 +45,7 @@ struct sensor {
 struct sensor_set {
     struct sensor s[SENSOR_COUNT];
     uint64_t rng;
+    int hwmon;      /* set by hwmon_update(): readings come from hardware */
 };
 
 void sensors_init(struct sensor_set *set, uint64_t seed);

@@ -66,6 +66,7 @@ void sensors_init(struct sensor_set *set, uint64_t seed)
         set->s[i].value = set->s[i].nominal; // 設定初始數值為 nominal
     }
     set->rng = seed;
+    set->hwmon = 0;
 }
 
 void sensors_tick(struct sensor_set *set)
