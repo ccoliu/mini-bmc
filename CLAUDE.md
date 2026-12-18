@@ -510,8 +510,11 @@ sensord in hwmon mode: sensors are found by the hwmon `name` attribute, not by `
 (the index is not stable). Mapping: `cpu_temp` ← the board's TMP105 (`temp1_input`);
 `psu_watts` ← `mb_psu100/power1_input`; new `psu_vin`, `psu_iout`, `psu_temp`, `psu_hotspot`.
 Sensors with no hardware (fans, until the stretch goal) report `unavailable`. Status comes from
-the hwmon alarm files (`*_crit_alarm`, `*_max_alarm`) rather than sensord's own thresholds;
-stuck detection is unchanged (it judges values only). New sensors must be added to redfishd's
+the hwmon alarm files (`*_crit_alarm`, `*_max_alarm`) rather than sensord's own thresholds.
+No stuck detection in hwmon mode (decided 2026-12-18): QEMU's devices return a constant value
+until set over QMP, so every sensor would be flagged after `STUCK_TICKS`, and a real quantized
+sensor (TMP105: 0.5 °C steps) can read the same for longer in a stable room. Hardware faults come
+from the chip's alarms instead. New sensors must be added to redfishd's
 `CATALOG`; the existing contract test (issue #2) enforces this.
 
 ### Planned layout

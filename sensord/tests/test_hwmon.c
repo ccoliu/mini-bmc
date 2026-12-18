@@ -140,6 +140,18 @@ static void test_missing_root_is_an_error(void)
     TEST_ASSERT_EQUAL(-1, hwmon_update(&set, "/nonexistent"));
 }
 
+static void test_constant_values_are_never_stuck(void)
+{
+    put("hwmon0/name", "lm75\n");
+    put("hwmon0/temp1_input", "45000\n");
+
+    for (int i = 0; i < STUCK_TICKS + 5; i++) {
+        TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+    }
+
+    TEST_ASSERT_FALSE(sensor_stuck(sensors_find(&set, "cpu_temp")));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -148,5 +160,6 @@ int main(void)
     RUN_TEST(test_sensors_without_hardware_are_unavailable);
     RUN_TEST(test_missing_chip_or_bad_value_is_unavailable);
     RUN_TEST(test_missing_root_is_an_error);
+    RUN_TEST(test_constant_values_are_never_stuck);
     return UNITY_END();
 }
