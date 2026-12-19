@@ -80,12 +80,22 @@ NEEDED = [QEMU, IMAGES / "zImage", IMAGES / "rootfs.cpio", IMAGES / "mini-bmc-as
 
 
 @contextmanager
-def boot(qmp_socket: Path) -> Iterator[Console]:
-    """Boots the guest, logs in as root; the QMP socket is where qmp_inject.py reaches QEMU."""
+def boot(qmp_socket: Path, sensord_port: int) -> Iterator[Console]:
+    """Boots the guest, logs in as root.
+
+    The QMP socket is where qmp_inject.py reaches QEMU; sensord_port, on 127.0.0.1, is forwarded
+    to the guest's sensord bridge.
+    """
     missing = [str(path) for path in NEEDED if not path.exists()]
     if missing:
         pytest.skip(f"platform not built (missing {', '.join(missing)})")
-    env = {**os.environ, "QEMU": str(QEMU), "IMAGES": str(IMAGES), "QMP_SOCKET": str(qmp_socket)}
+    env = {
+        **os.environ,
+        "QEMU": str(QEMU),
+        "IMAGES": str(IMAGES),
+        "QMP_SOCKET": str(qmp_socket),
+        "SENSORD_PORT": str(sensord_port),
+    }
     proc = subprocess.Popen(
         [ROOT / "platform" / "scripts" / "run_qemu.sh"],
         stdin=subprocess.PIPE,

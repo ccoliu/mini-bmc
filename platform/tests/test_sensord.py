@@ -2,13 +2,14 @@
 
     pytest platform/tests     # after platform/qemu/build.sh and platform/scripts/build_image.sh
 
-The requests go the way redfishd's will, minus the hop out of the guest: over sensord's Unix
-socket, and over the bridge's TCP port 7000.
+Requests go over sensord's Unix socket and the bridge's TCP port 7000 from inside the guest,
+and from the host through QEMU's port forward: the path redfishd's will take.
 """
 
 from __future__ import annotations
 
 import json
+import socket
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -72,6 +73,17 @@ def test_read_all_reports_the_hardware(console: Console) -> None:
 
 def test_the_bridge_serves_the_same_protocol(console: Console) -> None:
     assert set(sensors(console, via=BRIDGE)) == set(sensors(console))
+
+
+def test_the_host_reaches_sensord_through_the_port_forward(
+    console: Console, sensord_port: int
+) -> None:
+    with socket.create_connection(("127.0.0.1", sensord_port), timeout=10) as conn:
+        conn.sendall(b'{"cmd": "read_all"}\n')
+        reply = conn.makefile("rb").readline()
+    resp = json.loads(reply)
+    assert resp["ok"] is True, resp
+    assert {s["name"] for s in resp["sensors"]} == set(sensors(console))
 
 
 def test_fault_commands_are_refused(console: Console) -> None:
