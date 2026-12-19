@@ -11,6 +11,10 @@ static const struct sensor defaults[SENSOR_COUNT] = {
     { "fan1_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0, STATUS_OK, 0 },
     { "fan2_rpm",   SENSOR_FAN,   "RPM",  6000.0, 50.0,  1000.0,     INFINITY,  INFINITY, 0, FAULT_NONE, 0, STATUS_OK, 0 },
     { "psu_watts",  SENSOR_POWER, "W",    350.0,  10.0,  -INFINITY,  750.0,     800.0,    0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "psu_vin",    SENSOR_VOLTAGE, "V",    12.0,  0.05,  10.8,   INFINITY,     INFINITY,    0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "psu_iout",   SENSOR_CURRENT, "A",   20.0,  0.5,  -INFINITY,    35.0,     40.0,    0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "psu_temp",   SENSOR_TEMP, "C",      45.0,  0.5,  -INFINITY,    90.0,     105.0,    0, FAULT_NONE, 0, STATUS_OK, 0 },
+    { "psu_hotspot",SENSOR_TEMP, "C",   50.0,  0.5,  -INFINITY,    90.0,     105.0,    0, FAULT_NONE, 0, STATUS_OK, 0 },
 };
 
 /* Degrees above the critical threshold that an overtemp fault drives a sensor to. */

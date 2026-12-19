@@ -21,4 +21,8 @@ CATALOG: dict[str, SensorInfo] = {
     "fan1_rpm": SensorInfo("Fan 1 Speed", "Rotational", "RPM", "Fan"),
     "fan2_rpm": SensorInfo("Fan 2 Speed", "Rotational", "RPM", "Fan"),
     "psu_watts": SensorInfo("PSU Input Power", "Power", "W", "PowerSupply"),
+    "psu_vin": SensorInfo("PSU Input Voltage", "Voltage", "V", "PowerSupply"),
+    "psu_iout": SensorInfo("PSU Output Current", "Current", "A", "PowerSupply"),
+    "psu_temp": SensorInfo("PSU Temperature", "Temperature", "Cel", "PowerSupply"),
+    "psu_hotspot": SensorInfo("PSU Hotspot Temperature", "Temperature", "Cel", "PowerSupply"),
 }

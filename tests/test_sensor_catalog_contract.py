@@ -19,6 +19,8 @@ UNIT_CONTRACT = {
     "C": ("Cel", "Temperature"),
     "RPM": ("RPM", "Rotational"),
     "W": ("W", "Power"),
+    "V": ("V", "Voltage"),
+    "A": ("A", "Current"),
 }
 
 
@@ -42,7 +44,7 @@ def test_catalog_units_match_sensord_units(sensord: Sensord) -> None:
         if info is None:
             continue  # reported by test_catalog_lists_exactly_the_sensors_sensord_has
         if r.unit not in UNIT_CONTRACT:
-            problems.append(f"{r.name}: sensord unit {r.unit!r} has no UCLM mapping")
+            problems.append(f"{r.name}: sensord unit {r.unit!r} has no UCUM mapping")
             continue
         expected = UNIT_CONTRACT[r.unit]
         actual = (info.reading_units, info.reading_type)

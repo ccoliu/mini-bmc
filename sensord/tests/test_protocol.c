@@ -33,7 +33,11 @@ static void test_read_all_lists_every_sensor(void)
         "{\"name\":\"inlet_temp\",\"value\":24.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false},"
         "{\"name\":\"fan1_rpm\",\"value\":6000.0,\"unit\":\"RPM\",\"status\":\"ok\",\"stuck\":false},"
         "{\"name\":\"fan2_rpm\",\"value\":6000.0,\"unit\":\"RPM\",\"status\":\"ok\",\"stuck\":false},"
-        "{\"name\":\"psu_watts\",\"value\":350.0,\"unit\":\"W\",\"status\":\"ok\",\"stuck\":false}]}",
+        "{\"name\":\"psu_watts\",\"value\":350.0,\"unit\":\"W\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_vin\",\"value\":12.0,\"unit\":\"V\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_iout\",\"value\":20.0,\"unit\":\"A\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_temp\",\"value\":45.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_hotspot\",\"value\":50.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false}]}",
         out);
 }
 
