@@ -6,6 +6,7 @@
 
 struct server_config {
     const char *socket_path;
+    const char *hwmon_root; /* NULL: simulated sensors */
     unsigned tick_ms;
     uint64_t seed;
 };

@@ -16,6 +16,7 @@ static void test_all_sensors_start_nominal_and_ok(void)
 {
     static const char *names[SENSOR_COUNT] = {
         "cpu_temp", "gpu_temp", "inlet_temp", "fan1_rpm", "fan2_rpm", "psu_watts",
+        "psu_vin", "psu_iout", "psu_temp", "psu_hotspot",
     };
 
     for (size_t i = 0; i < SENSOR_COUNT; i++) {

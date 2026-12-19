@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum sensor_kind { SENSOR_TEMP, SENSOR_FAN, SENSOR_POWER };
+enum sensor_kind { SENSOR_TEMP, SENSOR_FAN, SENSOR_POWER, SENSOR_VOLTAGE, SENSOR_CURRENT };
 
 enum fault_mode {
     FAULT_NONE,
@@ -27,22 +27,25 @@ struct sensor {
     enum sensor_kind kind;
     const char *unit;
     double nominal;
-    double jitter;     /* max per-step random deviation */
-    double lower_crit; /* -INFINITY if unused */
-    double upper_warn; /* INFINITY if unused */
-    double upper_crit; /* INFINITY if unused */
+    double jitter;                  /* max per-step random deviation */
+    double lower_crit;              /* -INFINITY if unused */
+    double upper_warn;              /* INFINITY if unused */
+    double upper_crit;              /* INFINITY if unused */
     double value;
     enum fault_mode fault;
-    unsigned unchanged_ticks; /* consecutive ticks with an identical value, capped */
+    unsigned unchanged_ticks;       /* consecutive ticks with an identical value, capped */
+    enum sensor_status hw_status;   /* set by hwmon_update() from the alarm files */
+    int from_hwmon;                 /* non-zero: sensor_status() returns hw_status */
 };
 
-#define SENSOR_COUNT 6
+#define SENSOR_COUNT 10
 /* A sensor whose value has not changed for this many ticks is reported as stuck. */
 #define STUCK_TICKS 10
 
 struct sensor_set {
     struct sensor s[SENSOR_COUNT];
     uint64_t rng;
+    int hwmon;      /* set by hwmon_update(): readings come from hardware */
 };
 
 void sensors_init(struct sensor_set *set, uint64_t seed);

@@ -77,9 +77,12 @@ Source modules (`sensord/src/`):
 ### Interface
 
 - Transport: newline-delimited JSON over a Unix domain socket.
-  Path from `--socket`, else `SENSORD_SOCKET`, else `/tmp/sensord.sock`.
-  Other knobs: `--seed`/`SENSORD_SEED` (PRNG seed, for reproducible runs),
-  `--tick-ms`/`SENSORD_TICK_MS` (simulation step, default 1000 ms).
+  Path from `-s`, else `SENSORD_SOCKET`, else `/tmp/sensord.sock`.
+  Other knobs: `-S`/`SENSORD_SEED` (PRNG seed, for reproducible runs),
+  `-t`/`SENSORD_TICK_MS` (tick, default 1000 ms), `-b`/`SENSORD_BACKEND` (`sim`, the default, or
+  `hwmon`), `-r`/`SENSORD_HWMON_ROOT` (default `/sys/class/hwmon`). In hwmon mode each tick reads
+  sysfs instead of simulating, the first read happens before the socket exists, and a root that
+  cannot be opened exits with status 1.
 - Sensors: `cpu_temp`, `gpu_temp`, `inlet_temp` (°C), `fan1_rpm`, `fan2_rpm` (RPM), `psu_watts` (W).
 - Requests (one JSON object per line; request values must be strings):
   - `{"cmd": "read_all"}` → `{"ok": true, "sensors": [{"name": "...", "value": 42.0, "unit": "C", "status": "ok", "stuck": false}, ...]}`
@@ -102,7 +105,9 @@ Source modules (`sensord/src/`):
 - Errors: `{"ok": false, "error": "<code>"}`, never a crash. Codes:
   `bad_request` (not a flat JSON object of strings), `missing_field`, `unknown_cmd`,
   `unknown_sensor`, `unknown_mode`, `invalid_fault_for_sensor`, `line_too_long` (> 1023 bytes;
-  the rest of that line is discarded, the connection stays open).
+  the rest of that line is discarded, the connection stays open), `unsupported_in_hwmon_mode`
+  (`inject_fault` and `clear_faults` in hwmon mode, checked before anything else in the request;
+  `clear_faults` would otherwise reset hardware readings to the simulated nominal values).
 - When all client slots are taken, a new connection gets `too_many_clients`, then is
   half-closed (`shutdown(SHUT_WR)`) and kept up to 1 s (at most 4 such connections), so a
   client that writes its request late still reads the reply instead of getting `EPIPE`.
@@ -289,7 +294,7 @@ includes the event, so a push cannot cancel the nightly dispatch.
 
 ## Platform layer (Weeks 5–10, planned)
 
-Status: Weeks 5 to 8 done (below); the rest is specification. Update this section as each week lands.
+Status: Weeks 5 to 9 done (below); the rest is specification. Update this section as each week lands.
 
 ### Week 5: the image boots and reads the board sensor
 
@@ -408,6 +413,41 @@ platform/scripts/qmp_inject.py temperature          # print it
   `guest.py` and `conftest.py`: one boot per test module, each with its own QMP socket.
 - The QEMU series is now five patches (`mb-psu100-v2` in `~/qemu-dev`; `mb-psu100-w8` keeps the steps).
 
+### Week 9: sensord on the hwmon backend, faults reach Redfish
+
+```
+make -C sensord test                                     # hwmon backend: Unity tests on a fake sysfs
+docker compose -f docker-compose.yml -f platform/compose.yml up --build --wait
+docker compose -f docker-compose.yml -f platform/compose.yml exec qemu qmp_inject.py temperature 110000
+.venv/bin/pytest platform/tests                          # 40, the Compose stack included (needs Docker)
+```
+
+- sensord (`hwmon.[ch]`, see Interface above): chips found by hwmon `name`; `cpu_temp` <- lm75
+  `temp1`; from `mb_psu100`: `psu_watts` (`power1`), `psu_vin` (`in1`, alarms `lcrit`/`min`: the
+  fault is a low input), `psu_iout` (`curr1`), `psu_temp` (`temp1`), `psu_hotspot` (`temp2`, no
+  alarms: see the caveat above). Status comes from `*_crit_alarm`, then `*_warn` ones; a missing
+  file reads as NaN (unavailable), never an error. New kinds `SENSOR_VOLTAGE`, `SENSOR_CURRENT`;
+  in simulation the four new sensors use the register map's nominal values and limits.
+- Image: Buildroot package `sensord` (cross-compiled into `br-build/`: the local-source rsync also
+  copies the host's `build/`), `S90sensord` runs `sensord -b hwmon -s /run/sensord.sock`; the
+  board overlay's `S91sensord-bridge` runs socat on TCP 7000. `run_qemu.sh` adds user networking
+  (MAC0 = `eth0`, DHCP) and forwards `127.0.0.1:$SENSORD_PORT` (default 7000) to it.
+- Compose: an **override file**, `platform/compose.yml`, not the planned profile (a profile can add
+  services but not replace one, and the simulated sensord must not share the socket with the
+  bridge). It adds `qemu` (QEMU and the image bind-mounted read-only from `PLATFORM_CACHE`, so its
+  base image must be the distribution QEMU was built on: Ubuntu 22.04 here) and replaces `sensord`
+  with socat (`network_mode: service:qemu`, UID 10001), healthy once the guest's sensord answers
+  `read_all`. redfishd is unchanged.
+- The chassis `HealthRollup` is Warning at nominal readings on this stack (decided 2026-12-19, kept):
+  QEMU has no GPU, inlet sensor or fans, and redfishd counts an unavailable sensor as Warning. A
+  later option: report sensors with no hardware as `State: Absent`, outside the rollup.
+- sensord reads the PSU's alarms every second, as `test_faults.py` does: no conflict, since a fault
+  still present is raised again at once (Week 8); a latched one after recovery is cleared by
+  whoever reads it first, so sensord reports it for one tick.
+- Tests: `test_sensord.py` (6, in the guest and through the port forward) and `test_stack.py` (3:
+  the Compose stack under its own project name and port, QMP overtemp -> Warning, then Critical
+  `HealthRollup`; brought down afterwards).
+
 ### Goal
 
 Replace the software-simulated sensors with a real Linux driver stack on an emulated BMC
@@ -441,13 +481,14 @@ Redfish client
 - **redfishd stays out of the guest.** FastAPI in a Buildroot image is heavy and not the point.
   `sensord` and `redfishd` stay unchanged on their socket protocol; two `socat` processes carry it.
   In the guest: `TCP-LISTEN:7000,fork UNIX-CONNECT:/run/sensord.sock`. Outside, both QEMU and the
-  other socat are Compose services in a `platform` profile: `qemu` (port 7000 forwarded with
-  `hostfwd` to its own loopback) and `sensord-bridge` (`network_mode: service:qemu`, so it reaches
-  that loopback; it shares the sensord socket volume with redfishd). A socat run directly on the
+  other socat are Compose services in `platform/compose.yml` (an override file; Week 9 says why
+  not a profile): `qemu` (port 7000 forwarded with `hostfwd` to its own loopback) and the bridge,
+  which takes the `sensord` service's place (`network_mode: service:qemu`, so it reaches that
+  loopback; it shares the sensord socket volume with redfishd). A socat run directly on the
   host could not easily reach the socket inside the named volume, and nothing is published on the
   host network. No auth on the TCP hop: it never leaves the `qemu` service's network namespace.
 - **Fault injection moves to QEMU.** In hwmon mode `sensord` cannot change hardware;
-  `inject_fault` returns `unsupported_in_hwmon_mode`. Faults are set on the device model through
+  `inject_fault` and `clear_faults` return `unsupported_in_hwmon_mode`. Faults are set on the device model through
   QMP (`qom-set /machine/peripheral/psu0 <property> <value>`), wrapped by
   `platform/scripts/qmp_inject.py`.
 - **Licensing.** `platform/driver/` and `platform/qemu/patches/` are GPL-2.0 (kernel and QEMU
@@ -510,8 +551,11 @@ sensord in hwmon mode: sensors are found by the hwmon `name` attribute, not by `
 (the index is not stable). Mapping: `cpu_temp` ← the board's TMP105 (`temp1_input`);
 `psu_watts` ← `mb_psu100/power1_input`; new `psu_vin`, `psu_iout`, `psu_temp`, `psu_hotspot`.
 Sensors with no hardware (fans, until the stretch goal) report `unavailable`. Status comes from
-the hwmon alarm files (`*_crit_alarm`, `*_max_alarm`) rather than sensord's own thresholds;
-stuck detection is unchanged (it judges values only). New sensors must be added to redfishd's
+the hwmon alarm files (`*_crit_alarm`, `*_max_alarm`) rather than sensord's own thresholds.
+No stuck detection in hwmon mode (decided 2026-12-18): QEMU's devices return a constant value
+until set over QMP, so every sensor would be flagged after `STUCK_TICKS`, and a real quantized
+sensor (TMP105: 0.5 °C steps) can read the same for longer in a stable room. Hardware faults come
+from the chip's alarms instead. New sensors must be added to redfishd's
 `CATALOG`; the existing contract test (issue #2) enforces this.
 
 ### Planned layout
@@ -523,6 +567,7 @@ platform/
 ├── br2-external/  # external.desc, Config.in, external.mk, configs/mini_bmc_ast2600_defconfig,
 │                  # package/{mb-psu100,sensord}/, board/mini-bmc/ (dts, rootfs-overlay, post-build.sh)
 ├── scripts/       # run_qemu.sh, qmp_inject.py
+├── compose/       # qemu.Dockerfile, bridge.Dockerfile (compose.yml, next to it, uses them)
 └── tests/         # end-to-end pytest suite
 ```
 
@@ -534,7 +579,7 @@ platform/
 | 6 | MB-PSU100 QEMU device + qtest, as a patch on `QEMU_REF` | qtest passes; `i2cget -y N 0x58 0x8d w` in the guest returns the LINEAR11 temperature |
 | 7 | `mb_psu100` driver: PMBus core, `read_word_data` hook for 0xD0, debugfs fault log, DT binding, KUnit | `sensors` shows VIN, VOUT, IOUT, POUT, temp1, temp2 with correct values; KUnit green |
 | 8 | Fault path: `qmp_inject.py`; alarms in sysfs | Pushing `temperature` over OT_WARN sets `temp1_max_alarm`; over OT_FAULT sets `temp1_crit_alarm` and MFR_FAULT_LOG = 1 |
-| 9 | sensord `--backend hwmon`, Buildroot package, socat bridge, Compose profile `platform` | Injecting overtemp makes the Redfish chassis report `HealthRollup: Critical` |
+| 9 | sensord `--backend hwmon`, Buildroot package, socat bridge, Compose override `platform/compose.yml` | Injecting overtemp makes the Redfish chassis report `HealthRollup: Critical` |
 | 10 | CI job `platform`: cached Buildroot output and QEMU build, boot, end-to-end suite, DMTF validators; README architecture diagram | CI green; README explains the platform stack |
 
 Stretch: a fan controller with its own (non-PMBus) hwmon driver to feed `fan1_rpm`/`fan2_rpm`
@@ -586,7 +631,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 6** — platform: MB-PSU100 PMBus device model for QEMU (patch series on v11.1.3, two framework hooks), 8 qtests
 - [x] **Week 7** — platform: `mb_psu100` Linux PMBus driver (temp2 hook, debugfs fault log), board DTS, KUnit; loaded at boot by mdev
 - [x] **Week 8** — platform: fault injection over QMP (`qmp_inject.py`), hwmon alarms and fault log; QEMU device clears faults the way Linux expects
-- [ ] **Week 9** — platform: `sensord --backend hwmon` in the guest, bridged to redfishd; faults reach Redfish
+- [x] **Week 9** — platform: `sensord -b hwmon` in the guest, bridged to redfishd through Compose; an overtemp set over QMP turns the Redfish chassis Critical
 - [ ] **Week 10** — platform: CI job that boots QEMU and runs the end-to-end suite and DMTF validators
 
 ## References

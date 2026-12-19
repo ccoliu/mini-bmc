@@ -13,10 +13,12 @@
 static void usage(FILE *f) // 顯示使用說明
 {
     fprintf(f,
-            "usage: sensord [-s SOCKET] [-t TICK_MS] [-S SEED]\n"
+            "usage: sensord [-s SOCKET] [-t TICK_MS] [-S SEED] [-b BACKEND] [-r ROOT]\n"
             "  -s  socket path   (env SENSORD_SOCKET,  default " DEFAULT_SOCKET ")\n"
             "  -t  tick interval (env SENSORD_TICK_MS, default 1000, range 1..3600000)\n"
-            "  -S  PRNG seed     (env SENSORD_SEED,    default 1)\n");
+            "  -S  PRNG seed     (env SENSORD_SEED,    default 1)\n"
+            "  -b  backend       (env SENSORD_BACKEND,     sim or hwmon, default sim)\n"
+            "  -r  hwmon root    (env SENSORD_HWMON_ROOT,  default /sys/class/hwmon)\n");
 }
 
 // 解析無符號長整數
@@ -38,20 +40,24 @@ static int parse_ulong(const char *s, unsigned long long max, unsigned long long
 int main(int argc, char **argv)
 {
     // 提取預設值
-    struct server_config cfg = { DEFAULT_SOCKET, DEFAULT_TICK_MS, 1 };
+    struct server_config cfg = { DEFAULT_SOCKET, NULL, DEFAULT_TICK_MS, 1 };
     const char *sock = getenv("SENSORD_SOCKET"); // 取得 socket 路徑
     const char *tick = getenv("SENSORD_TICK_MS"); // 取得更新頻率
     const char *seed = getenv("SENSORD_SEED"); // 取得 PRNG 種子
+    const char *back = getenv("SENSORD_BACKEND");
+    const char *root = getenv("SENSORD_HWMON_ROOT");
     unsigned long long v;
     int opt;
 
     // 解析指令列參數
-    while ((opt = getopt(argc, argv, "s:t:S:h")) != -1) {
+    while ((opt = getopt(argc, argv, "s:t:S:hb:r:")) != -1) {
         switch (opt) {
         case 's': sock = optarg; break;
         case 't': tick = optarg; break;
         case 'S': seed = optarg; break;
         case 'h': usage(stdout); return 0;
+        case 'b': back = optarg; break;
+        case 'r': root = optarg; break;
         default:  usage(stderr); return 2;
         }
     }
@@ -75,6 +81,12 @@ int main(int argc, char **argv)
             return 2;
         }
         cfg.seed = v; // 設定 PRNG 種子
+    }
+    if (back != NULL && strcmp(back, "hwmon") == 0) {
+        cfg.hwmon_root = (root == NULL) ? "/sys/class/hwmon" : root;
+    } else if (back != NULL && strcmp(back, "sim") != 0) {
+        fprintf(stderr, "sensord: invalid backend: %s\n", back);
+        return 2;
     }
 
     return server_run(&cfg); // 執行 server

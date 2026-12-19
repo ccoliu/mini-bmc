@@ -1,0 +1,27 @@
+#!/bin/sh
+# Carries sensord's socket protocol over TCP port 7000, for redfishd outside the guest. QEMU
+# forwards the port only to its own loopback (hostfwd), so nothing else can reach it.
+
+PIDFILE=/var/run/sensord-bridge.pid
+
+case "$1" in
+start)
+	printf 'Starting sensord bridge: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x /usr/bin/socat -- \
+		TCP-LISTEN:7000,fork,reuseaddr UNIX-CONNECT:/run/sensord.sock &&
+		echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping sensord bridge: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE" && echo OK || echo FAIL
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

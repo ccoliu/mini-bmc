@@ -22,7 +22,7 @@ LDLIBS  = -lm
 UNITY_DIR    = third_party/unity
 UNITY_CFLAGS = -std=c11 -O1 -g -DUNITY_INCLUDE_DOUBLE $(EXTRA_CFLAGS)
 
-LIB_SRCS = src/json.c src/sensors.c src/protocol.c
+LIB_SRCS = src/json.c src/sensors.c src/protocol.c src/hwmon.c
 LIB_OBJS = $(LIB_SRCS:src/%.c=$(BUILD)/%.o)
 DAEMON_OBJS = $(LIB_OBJS) $(BUILD)/server.o $(BUILD)/main.o
 

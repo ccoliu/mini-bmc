@@ -1,0 +1,4 @@
+# Build context of compose/qemu.Dockerfile: only the two scripts it copies.
+*
+!scripts/run_qemu.sh
+!scripts/qmp_inject.py

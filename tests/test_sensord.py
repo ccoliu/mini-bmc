@@ -16,6 +16,10 @@ SENSORS = {
     "fan1_rpm": "RPM",
     "fan2_rpm": "RPM",
     "psu_watts": "W",
+    "psu_vin": "V",
+    "psu_iout": "A",
+    "psu_temp": "C",
+    "psu_hotspot": "C",
 }
 MAX_LINE = 1023
 

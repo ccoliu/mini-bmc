@@ -31,6 +31,10 @@ class FakeSensord:
                 SensorReading("fan1_rpm", 6000.0, "RPM", "ok"),
                 SensorReading("fan2_rpm", 6000.0, "RPM", "ok"),
                 SensorReading("psu_watts", 350.0, "W", "ok"),
+                SensorReading("psu_vin", 12.0, "V", "ok"),
+                SensorReading("psu_iout", 20.0, "A", "ok"),
+                SensorReading("psu_temp", 45.0, "C", "ok"),
+                SensorReading("psu_hotspot", 50.0, "C", "ok"),
             ]
         }
 

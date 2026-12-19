@@ -33,7 +33,11 @@ static void test_read_all_lists_every_sensor(void)
         "{\"name\":\"inlet_temp\",\"value\":24.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false},"
         "{\"name\":\"fan1_rpm\",\"value\":6000.0,\"unit\":\"RPM\",\"status\":\"ok\",\"stuck\":false},"
         "{\"name\":\"fan2_rpm\",\"value\":6000.0,\"unit\":\"RPM\",\"status\":\"ok\",\"stuck\":false},"
-        "{\"name\":\"psu_watts\",\"value\":350.0,\"unit\":\"W\",\"status\":\"ok\",\"stuck\":false}]}",
+        "{\"name\":\"psu_watts\",\"value\":350.0,\"unit\":\"W\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_vin\",\"value\":12.0,\"unit\":\"V\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_iout\",\"value\":20.0,\"unit\":\"A\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_temp\",\"value\":45.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false},"
+        "{\"name\":\"psu_hotspot\",\"value\":50.0,\"unit\":\"C\",\"status\":\"ok\",\"stuck\":false}]}",
         out);
 }
 
@@ -125,6 +129,19 @@ static void test_small_buffer_yields_valid_error_not_truncated_json(void)
     TEST_ASSERT_EQUAL_STRING("{\"ok\":false,\"error\":\"internal_error\"}", small);
 }
 
+static void test_fault_commands_are_unsupported_in_hwmon_mode(void)
+{
+    set.hwmon = 1;
+
+    handle("{\"cmd\":\"inject_fault\",\"sensor\":\"cpu_temp\",\"mode\":\"overtemp\"}");
+    TEST_ASSERT_EQUAL_STRING("{\"ok\":false,\"error\":\"unsupported_in_hwmon_mode\"}", out);
+
+    sensors_find(&set, "cpu_temp")->value = 99.0;
+    handle("{\"cmd\":\"clear_faults\"}");
+    TEST_ASSERT_EQUAL_STRING("{\"ok\":false,\"error\":\"unsupported_in_hwmon_mode\"}", out);
+    TEST_ASSERT_EQUAL_DOUBLE(99.0, sensors_find(&set, "cpu_temp")->value);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -137,5 +154,6 @@ int main(void)
     RUN_TEST(test_error_codes);
     RUN_TEST(test_failed_inject_leaves_state_untouched);
     RUN_TEST(test_small_buffer_yields_valid_error_not_truncated_json);
+    RUN_TEST(test_fault_commands_are_unsupported_in_hwmon_mode);
     return UNITY_END();
 }

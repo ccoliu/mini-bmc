@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -15,8 +16,16 @@ def qmp_socket(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def console(qmp_socket: Path) -> Iterator[Console]:
-    with boot(qmp_socket) as guest:
+def sensord_port() -> int:
+    """A free host port for the forward to the guest's sensord bridge."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def console(qmp_socket: Path, sensord_port: int) -> Iterator[Console]:
+    with boot(qmp_socket, sensord_port) as guest:
         yield guest
 
 
