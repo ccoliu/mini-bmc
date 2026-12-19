@@ -1,0 +1,6 @@
+config BR2_PACKAGE_SENSORD
+	bool "sensord"
+	help
+	  mini-bmc's sensor daemon, from sensord/ in this repository.
+	  The init script runs it with --backend hwmon: readings come
+	  from /sys/class/hwmon, served on /run/sensord.sock.

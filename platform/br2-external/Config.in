@@ -1,2 +1,3 @@
-# Packages of this BR2_EXTERNAL tree; Week 9 adds sensord.
+# Packages of this BR2_EXTERNAL tree.
 source "$BR2_EXTERNAL_MINI_BMC_PATH/package/mb-psu100/Config.in"
+source "$BR2_EXTERNAL_MINI_BMC_PATH/package/sensord/Config.in"

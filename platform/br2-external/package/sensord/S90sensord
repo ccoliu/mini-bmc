@@ -1,0 +1,28 @@
+#!/bin/sh
+# Starts sensord on the hwmon backend. mdev (S10mdev) has loaded the drivers by now; a sensor
+# whose device is not there yet reads as unavailable until it appears.
+
+DAEMON=/usr/sbin/sensord
+PIDFILE=/var/run/sensord.pid
+ARGS="-b hwmon -s /run/sensord.sock"
+
+case "$1" in
+start)
+	printf 'Starting sensord: '
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON" -- $ARGS &&
+		echo OK || echo FAIL
+	;;
+stop)
+	printf 'Stopping sensord: '
+	start-stop-daemon -K -q -p "$PIDFILE" && rm -f "$PIDFILE" && echo OK || echo FAIL
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
