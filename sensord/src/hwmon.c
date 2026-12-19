@@ -17,6 +17,10 @@ struct hwmon_source {
 static const struct hwmon_source sources[] = {
     {"cpu_temp", "lm75", "temp1_input", 1e-3, NULL, NULL},
     {"psu_watts", "mb_psu100", "power1_input", 1e-6, NULL, NULL},
+    {"psu_vin", "mb_psu100", "in1_input", 1e-3, "in1_lcrit_alarm", "in1_min_alarm",},
+    {"psu_iout", "mb_psu100", "curr1_input", 1e-3, "curr1_crit_alarm", "curr1_max_alarm",},
+    {"psu_temp", "mb_psu100", "temp1_input", 1e-3, "temp1_crit_alarm", "temp1_max_alarm",},
+    {"psu_hotspot", "mb_psu100", "temp2_input", 1e-3, NULL, NULL,},
 };
 
 static int read_long(const char *path, long *out)

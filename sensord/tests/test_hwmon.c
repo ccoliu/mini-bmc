@@ -71,20 +71,40 @@ void tearDown(void)
 static void test_reads_and_scales_values(void)
 {
     put("hwmon0/name", "lm75\n");
-    put("hwmon0/temp1_input", "45000\n");
+    put("hwmon0/temp1_input", "46000\n");
     put("hwmon1/name", "mb_psu100\n");
     put("hwmon1/power1_input", "20000000\n");
+    put("hwmon1/in1_input", "12000\n");
+    put("hwmon1/curr1_input", "21000\n");
+    put("hwmon1/temp1_input", "45000\n");
+    put("hwmon1/temp2_input", "50000\n");
 
     TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
     TEST_ASSERT_TRUE(set.hwmon);
 
     struct sensor *cpu = sensors_find(&set, "cpu_temp");
-    TEST_ASSERT_EQUAL_DOUBLE(45.0, cpu->value);
+    TEST_ASSERT_EQUAL_DOUBLE(46.0, cpu->value);
     TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(cpu));
 
     struct sensor *psu = sensors_find(&set, "psu_watts");
     TEST_ASSERT_EQUAL_DOUBLE(20.0, psu->value);
     TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(psu));
+
+    struct sensor *vin = sensors_find(&set, "psu_vin");
+    TEST_ASSERT_EQUAL_DOUBLE(12.0, vin->value);
+    TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(vin));
+
+    struct sensor *iout = sensors_find(&set, "psu_iout");
+    TEST_ASSERT_EQUAL_DOUBLE(21.0, iout->value);
+    TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(iout));
+
+    struct sensor *temp1 = sensors_find(&set, "psu_temp");
+    TEST_ASSERT_EQUAL_DOUBLE(45.0, temp1->value);
+    TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(temp1));
+
+    struct sensor *temp2 = sensors_find(&set, "psu_hotspot");
+    TEST_ASSERT_EQUAL_DOUBLE(50.0, temp2->value);
+    TEST_ASSERT_EQUAL(STATUS_OK, sensor_status(temp2));
 }
 
 static void test_chips_are_found_by_name_not_index(void)
