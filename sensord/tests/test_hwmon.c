@@ -173,6 +173,31 @@ static void test_constant_values_are_never_stuck(void)
     TEST_ASSERT_FALSE(sensor_stuck(sensors_find(&set, "cpu_temp")));
 }
 
+static void test_alarms_set_the_status(void)
+{
+    put("hwmon0/name", "mb_psu100\n");
+    put("hwmon0/in1_input", "12000\n");
+    put("hwmon0/curr1_input", "20000\n");
+    put("hwmon0/temp1_input", "45000\n");
+
+    TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+
+    put("hwmon0/in1_lcrit_alarm", "0\n");
+    put("hwmon0/in1_min_alarm", "1\n");
+    TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+    TEST_ASSERT_EQUAL(STATUS_WARNING, sensor_status(sensors_find(&set, "psu_vin")));
+
+    put("hwmon0/curr1_crit_alarm", "1\n");
+    put("hwmon0/curr1_max_alarm", "0\n");
+    TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+    TEST_ASSERT_EQUAL(STATUS_CRITICAL, sensor_status(sensors_find(&set, "psu_iout")));
+
+    put("hwmon0/temp1_crit_alarm", "1\n");
+    put("hwmon0/temp1_max_alarm", "1\n");
+    TEST_ASSERT_EQUAL(0, hwmon_update(&set, root));
+    TEST_ASSERT_EQUAL(STATUS_CRITICAL, sensor_status(sensors_find(&set, "psu_temp")));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -182,5 +207,6 @@ int main(void)
     RUN_TEST(test_missing_chip_or_bad_value_is_unavailable);
     RUN_TEST(test_missing_root_is_an_error);
     RUN_TEST(test_constant_values_are_never_stuck);
+    RUN_TEST(test_alarms_set_the_status);
     return UNITY_END();
 }
