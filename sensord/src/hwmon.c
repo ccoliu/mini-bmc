@@ -42,7 +42,7 @@ static int find_chip(const char *root, const char *chip, char *dir, size_t len)
         return -1;
     }
 
-    struct dirent *entry;
+    const struct dirent *entry;
     while((entry = readdir(d)) != NULL) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
             continue;
