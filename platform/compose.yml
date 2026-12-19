@@ -1,0 +1,39 @@
+# The stack on the emulated BMC (Week 9): redfishd unchanged, sensord in the QEMU guest.
+#
+#   docker compose -f docker-compose.yml -f platform/compose.yml up --build --wait
+#   docker compose -f docker-compose.yml -f platform/compose.yml exec qemu qmp_inject.py temperature 110000
+#
+# Needs platform/qemu/build.sh and platform/scripts/build_image.sh first (PLATFORM_CACHE, as for
+# them). An override file, not a profile: a profile can add services but not replace one, and
+# the simulated sensord must not run beside the bridge on the same socket.
+#
+# The path: redfishd -> sock volume -> sensord (socat here) -> 127.0.0.1:7000 in qemu's network
+# namespace -> hostfwd -> guest socat -> guest sensord -b hwmon -> /sys/class/hwmon.
+# Nothing is published on the host; port 7000 exists only inside the qemu service.
+
+services:
+  qemu:
+    build:
+      context: ./platform
+      dockerfile: compose/qemu.Dockerfile
+    volumes:
+      - ${PLATFORM_CACHE:-~/.cache/mini-bmc-platform}:/platform:ro
+    stdin_open: true                # QEMU's serial console is on stdio
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  sensord:
+    build:
+      context: ./platform/compose
+      dockerfile: bridge.Dockerfile
+    network_mode: service:qemu
+    depends_on: !override
+      - qemu
+    # Healthy once the guest's sensord answers, not merely once the socket exists: redfishd
+    # starts then. A TCG boot (CI has no KVM) can take minutes.
+    healthcheck:
+      test: ["CMD-SHELL", "echo '{\"cmd\":\"read_all\"}' | socat -t 2 - UNIX-CONNECT:/run/mini-bmc/sensord.sock | grep -q '\"ok\":true'"]
+      interval: 3s
+      timeout: 5s
+      retries: 100
