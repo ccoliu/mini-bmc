@@ -2,7 +2,7 @@
 # Builds qemu-system-arm at QEMU_REF with platform/qemu/patches/*.patch applied, in order.
 #   PLATFORM_CACHE (default ~/.cache/mini-bmc-platform), JOBS (default 4: the WSL machine has
 #   5 GB of RAM). Result: $PLATFORM_CACHE/qemu/bin/qemu-system-arm, where run_qemu.sh looks.
-# Needs: ninja-build pkg-config libglib2.0-dev libpixman-1-dev python3-venv flex bison
+# Needs: ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,8 +29,9 @@ for patch in "$HERE"/patches/*.patch; do
 done
 
 cd "$SRC"
-# Only the ARM system emulator, and nothing a headless, scripted run does not use.
-./configure --prefix="$CACHE/qemu" --target-list=arm-softmmu --disable-docs \
+# Only the ARM system emulator, and nothing a headless, scripted run does not use. slirp is the
+# user networking run_qemu.sh needs: without --enable, a missing libslirp-dev goes unnoticed here.
+./configure --prefix="$CACHE/qemu" --target-list=arm-softmmu --enable-slirp --disable-docs \
     --disable-gtk --disable-sdl --disable-opengl
 make -j"$JOBS"
 make install

@@ -16,6 +16,9 @@ services:
     build:
       context: ./platform
       dockerfile: compose/qemu.Dockerfile
+      args:
+        # The distribution platform/qemu/build.sh ran on: QEMU links against its libraries.
+        BASE: ${PLATFORM_BASE:-ubuntu:22.04}
     volumes:
       - ${PLATFORM_CACHE:-~/.cache/mini-bmc-platform}:/platform:ro
     stdin_open: true                # QEMU's serial console is on stdio
