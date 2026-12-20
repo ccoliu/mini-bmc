@@ -299,3 +299,55 @@ jobs:
             ~/.cache/mini-bmc-platform/buildroot-output/images/rootfs.cpio
             ~/.cache/mini-bmc-platform/buildroot-output/images/mini-bmc-ast2600.dtb
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  platform:
+    name: platform (boot, driver, end to end)
+    needs: [platform-qemu, platform-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PLATFORM_REQUIRED: "1"          # a missing build fails the tests instead of skipping them
+      PLATFORM_BASE: ubuntu:24.04     # the qemu container: same libraries as where QEMU was built
+    steps:
+      - uses: actions/checkout@v4
+
+      # The paths must be spelled as where they were saved: they are part of the cache's identity.
+      - name: Fetch QEMU
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/mini-bmc-platform/qemu/bin/qemu-system-arm
+          key: ${{ needs.platform-qemu.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Fetch the guest image
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/mini-bmc-platform/buildroot-output/images/zImage
+            ~/.cache/mini-bmc-platform/buildroot-output/images/rootfs.cpio
+            ~/.cache/mini-bmc-platform/buildroot-output/images/mini-bmc-ast2600.dtb
+          key: ${{ needs.platform-image.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Install QEMU's runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglib2.0-0t64 libpixman-1-0 libslirp0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: redfishd/pyproject.toml
+
+      - name: Install (.venv)
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e "./redfishd[dev]"
+
+      - name: pytest platform/tests
+        run: .venv/bin/pytest -v platform/tests --junitxml=junit/platform.xml -o junit_family=xunit1
+
+      - name: Annotate failed tests
+        if: failure()
+        run: python scripts/annotate_failures.py junit/platform.xml

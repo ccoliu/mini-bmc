@@ -2,7 +2,8 @@
 # Runs the platform guest for Compose (platform/compose.yml). QEMU and the guest image are not
 # built here: they come from platform/qemu/build.sh and platform/scripts/build_image.sh, bind-
 # mounted read-only at /platform. QEMU is linked against the build machine's libraries, so BASE
-# must be that machine's distribution (Ubuntu 22.04 here).
+# must be that machine's distribution: Ubuntu 22.04 by default, 24.04 in CI (PLATFORM_BASE in
+# platform/compose.yml).
 ARG BASE=ubuntu:22.04
 FROM ${BASE}
 RUN apt-get update \

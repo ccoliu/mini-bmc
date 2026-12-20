@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from guest import IMAGES, QEMU
+from guest import NEEDED, skip_or_fail
 
 ROOT = Path(__file__).resolve().parents[2]
 UP_TIMEOUT = 900  # image builds on a cold cache, then a TCG boot
@@ -58,7 +58,13 @@ class Stack:
         return done.stdout
 
     def up(self) -> None:
-        self.compose("up", "--build", "--wait", timeout=UP_TIMEOUT)
+        try:
+            self.compose("up", "--build", "--wait", timeout=UP_TIMEOUT)
+        except (AssertionError, subprocess.TimeoutExpired):
+            # The containers are gone once the fixture is done: show why now (the guest's
+            # serial console is in qemu's log).
+            print(self.compose("logs", "--no-color", "--tail", "200"))
+            raise
         self.compose("cp", "redfishd:/var/lib/redfishd/tls/cert.pem", str(self.ca))
         self.tls = ssl.create_default_context(cafile=str(self.ca))
 
@@ -85,11 +91,11 @@ class Stack:
 
 @pytest.fixture(scope="module")
 def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
-    missing = [str(p) for p in (QEMU, IMAGES / "rootfs.cpio") if not p.exists()]
+    missing = [str(p) for p in NEEDED if not p.exists()]
     if missing:
-        pytest.skip(f"platform not built (missing {', '.join(missing)})")
+        skip_or_fail(f"platform not built (missing {', '.join(missing)})")
     if shutil.which("docker") is None:
-        pytest.skip("no docker")
+        skip_or_fail("no docker")
     stack = Stack(tmp_path_factory.mktemp("stack"))
     try:
         stack.up()

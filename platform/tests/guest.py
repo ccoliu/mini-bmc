@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -79,6 +80,16 @@ class Console:
 NEEDED = [QEMU, IMAGES / "zImage", IMAGES / "rootfs.cpio", IMAGES / "mini-bmc-ast2600.dtb"]
 
 
+def skip_or_fail(reason: str) -> NoReturn:
+    """Skips on a machine without the platform builds; fails where they must be there (CI).
+
+    A skip counts as green, so in CI a broken cache would look like a pass.
+    """
+    if os.environ.get("PLATFORM_REQUIRED"):
+        pytest.fail(f"PLATFORM_REQUIRED is set, but {reason}")
+    pytest.skip(reason)
+
+
 @contextmanager
 def boot(qmp_socket: Path, sensord_port: int) -> Iterator[Console]:
     """Boots the guest, logs in as root.
@@ -88,7 +99,7 @@ def boot(qmp_socket: Path, sensord_port: int) -> Iterator[Console]:
     """
     missing = [str(path) for path in NEEDED if not path.exists()]
     if missing:
-        pytest.skip(f"platform not built (missing {', '.join(missing)})")
+        skip_or_fail(f"platform not built (missing {', '.join(missing)})")
     env = {
         **os.environ,
         "QEMU": str(QEMU),
@@ -115,4 +126,4 @@ def boot(qmp_socket: Path, sensord_port: int) -> Iterator[Console]:
         proc.wait()
 
 
-__all__ = ["BOOT_TIMEOUT", "COMMAND_TIMEOUT", "Console", "QMPInject", "boot"]
+__all__ = ["BOOT_TIMEOUT", "COMMAND_TIMEOUT", "Console", "QMPInject", "boot", "skip_or_fail"]
