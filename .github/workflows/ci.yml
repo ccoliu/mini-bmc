@@ -212,3 +212,90 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  # The platform layer's two slow builds. Each caches only what a boot needs (about 43 MB in all,
+  # not the gigabytes of build tree), keyed on everything that goes into it, so most runs build
+  # nothing. Saved right after the build: a failure later in the run does not throw it away.
+  # A pull request can use main's caches, main cannot use a pull request's: expect one rebuild
+  # after merging a change to the inputs.
+  platform-qemu:
+    name: platform (build QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The OS is in the key because the binary links against its libraries.
+      - name: Look for a cached build
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/mini-bmc-platform/qemu/bin/qemu-system-arm
+          key: platform-qemu-ubuntu-24.04-${{ hashFiles('platform/qemu/QEMU_REF', 'platform/qemu/build.sh', 'platform/qemu/patches/*.patch') }}
+          lookup-only: true
+
+      - name: Install build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+            libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: platform/qemu/build.sh
+
+      - name: Check that the MB-PSU100 device is in it
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ~/.cache/mini-bmc-platform/qemu/bin/qemu-system-arm -M ast2600-evb -device mb-psu100,help
+
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/mini-bmc-platform/qemu/bin/qemu-system-arm
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  platform-image:
+    name: platform (build guest image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image contains the driver and sensord, so their sources are inputs too.
+      - name: Look for a cached build
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/mini-bmc-platform/buildroot-output/images/zImage
+            ~/.cache/mini-bmc-platform/buildroot-output/images/rootfs.cpio
+            ~/.cache/mini-bmc-platform/buildroot-output/images/mini-bmc-ast2600.dtb
+          key: platform-image-${{ hashFiles('platform/br2-external/**', 'platform/driver/**', 'platform/scripts/build_image.sh', 'sensord/Makefile', 'sensord/src/**') }}
+          lookup-only: true
+
+      - name: Install build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc cpio file git \
+            perl python3 rsync unzip wget
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: platform/scripts/build_image.sh
+
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/mini-bmc-platform/buildroot-output/images/zImage
+            ~/.cache/mini-bmc-platform/buildroot-output/images/rootfs.cpio
+            ~/.cache/mini-bmc-platform/buildroot-output/images/mini-bmc-ast2600.dtb
+          key: ${{ steps.cache.outputs.cache-primary-key }}
