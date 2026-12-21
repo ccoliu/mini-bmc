@@ -308,6 +308,9 @@ jobs:
     env:
       PLATFORM_REQUIRED: "1"          # a missing build fails the tests instead of skipping them
       PLATFORM_BASE: ubuntu:24.04     # the qemu container: same libraries as where QEMU was built
+      # For the validator steps: the stack with platform/compose.yml, and its certificate.
+      COMPOSE_FILE: docker-compose.yml:platform/compose.yml
+      REDFISH_CA: mini-bmc-ca.pem
     steps:
       - uses: actions/checkout@v4
 
@@ -351,3 +354,49 @@ jobs:
       - name: Annotate failed tests
         if: failure()
         run: python scripts/annotate_failures.py junit/platform.xml
+
+      # The DMTF validators again, on the platform stack: sensor readings and faults from the
+      # QEMU device through Linux. A failed test above does not skip them.
+      - name: Start the platform stack
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose up --build --wait --wait-timeout 600
+          docker compose cp redfishd:/var/lib/redfishd/tls/cert.pem "$REDFISH_CA"
+
+      - name: Install DMTF Redfish validators
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/dmtf
+          /tmp/dmtf/bin/pip install redfish_service_validator==3.1.8 \
+            redfish-protocol-validator==1.3.2
+
+      # Faults go in over QMP here: the script sees the qemu service.
+      - name: DMTF Redfish Service Validator
+        if: ${{ !cancelled() }}
+        env:
+          RSV: /tmp/dmtf/bin/rf_service_validator
+        run: scripts/service_validator.sh
+
+      - name: DMTF Redfish Protocol Validator
+        if: success() || failure()
+        env:
+          RPV: /tmp/dmtf/bin/rf_protocol_validator
+        run: scripts/protocol_validator.sh
+
+      - name: Upload validator reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-validator-reports
+          path: |
+            validator-report
+            protocol-report
+          if-no-files-found: ignore
+
+      - name: Container logs
+        if: always()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
