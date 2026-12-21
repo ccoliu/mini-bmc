@@ -8,6 +8,10 @@ a CI pipeline that checks every response against the official Redfish schemas an
 DMTF's own Redfish Service and Protocol Validators against the shipped containers.
 No hardware required: `docker compose up` and talk to it with `curl`.
 
+A second, optional stack replaces the simulation with a real Linux driver stack on an emulated
+BMC SoC: a QEMU device model of a fictional PMBus power supply, its Linux driver, and the same
+daemon reading hwmon in a Buildroot guest. See [Platform layer](#platform-layer).
+
 ```mermaid
 flowchart LR
     client["Redfish client<br/>(curl, tooling)"]
@@ -47,10 +51,17 @@ flowchart LR
   verification, A/B slots with crash-safe writes (fsync, atomic rename), and a trial boot that
   commits the new image or rolls back automatically. It runs as a Redfish Task, so the BMC keeps
   serving sensors during the update, and an interrupted update is rolled back at startup.
-- **CI on every push** – 4 GitHub Actions jobs covering C build and analysis, Python lint
+- **Kernel and emulator work** – a PMBus device model written for QEMU (a patch series on a
+  pinned release, with qtests), an out-of-tree Linux PMBus driver for it (core hooks, device
+  tree binding, debugfs, KUnit), and a Buildroot image for QEMU's AST2600 BMC machine. A fault
+  set in the emulated chip over QMP reaches the Redfish chassis as `Critical`, through the
+  driver, hwmon and the daemon. Along the way it found an upstream QEMU bug, reported with a
+  patch.
+- **CI on every push** – 7 GitHub Actions jobs covering C build and analysis, Python lint
   (ruff), type checks (pyrefly), unit tests, integration tests against both a release and an
-  ASan build of the daemon, and a Docker Compose smoke test plus both DMTF validators against
-  the shipped images.
+  ASan build of the daemon, a Docker Compose smoke test plus both DMTF validators against
+  the shipped images, and the platform layer: QEMU and the guest image built (and cached),
+  booted, tested end to end, and validated by DMTF's tools again.
 
 ## Quick start
 
@@ -115,7 +126,7 @@ curl -s -H "$AUTH" $BASE/UpdateService/FirmwareInventory/BMC | jq .Version  # "1
 | Resource | Notes |
 |---|---|
 | `/redfish/v1/` service root | Public, like `$metadata` (CSDL) and the OData service document `/redfish/v1/odata`. Everything else requires authentication. |
-| `Chassis/1`, `Chassis/1/Sensors/{id}` | 3 temperature sensors, 2 fans, 1 PSU. Uses the current `Sensor` model, not the deprecated `Thermal` resource. A stuck sensor is `Warning` with a `Status.Conditions` entry. Health rolls up to the chassis. `Sensors?$expand=.` returns every reading in one request, from one daemon read. |
+| `Chassis/1`, `Chassis/1/Sensors/{id}` | 5 temperature sensors, 2 fans, and the PSU's input voltage, output current and power. Uses the current `Sensor` model, not the deprecated `Thermal` resource. A stuck sensor is `Warning` with a `Status.Conditions` entry. Health rolls up to the chassis. `Sensors?$expand=.` returns every reading in one request, from one daemon read. |
 | `Systems/1` + `ComputerSystem.Reset` | Simulated host power. 7 reset types, advertised through `@Redfish.AllowableValues`. |
 | `SessionService` | Login (`X-Auth-Token` + `Location`), logout, 30-minute idle timeout. HTTP Basic is accepted too. |
 | `AccountService` | The one account (from the environment) and DSP0266's predefined roles `Administrator`, `Operator` and `ReadOnly` with their exact privileges. Read-only: every write is `405`. The account carries an `ETag`, the same in the header and in `@odata.etag`, derived from its content. |
@@ -126,23 +137,27 @@ curl -s -H "$AUTH" $BASE/UpdateService/FirmwareInventory/BMC | jq .Version  # "1
 | HTTP headers | `OData-Version` (a request for another version is `412`), `Cache-Control: no-cache`, `Allow` on every GET, and `Link: <schema>; rel=describedby` naming the DMTF schema of each resource. A POST to `Sessions/Members` logs in like one to `Sessions`. |
 | Errors | Always a Redfish error body using DMTF Base registry messages, for 400, 401, 404, 405, 409, 412, 413, 500, 501 and 503 alike. |
 
-`sensord` simulates `cpu_temp`, `gpu_temp`, `inlet_temp`, `fan1_rpm`, `fan2_rpm` and
-`psu_watts`, with four fault modes: `overtemp`, `stuck` (a silent failure, detected from the
+`sensord` simulates `cpu_temp`, `gpu_temp`, `inlet_temp`, `fan1_rpm`, `fan2_rpm`,
+`psu_watts`, `psu_vin`, `psu_iout`, `psu_temp` and `psu_hotspot`, with four fault modes: `overtemp`, `stuck` (a silent failure, detected from the
 values alone), `disconnected` and `noise`. The socket protocol is specified in [CLAUDE.md](CLAUDE.md#interface).
 
 ## Testing strategy
 
-Each layer catches a different class of bug. 415 tests in total, all run in CI.
+Each layer catches a different class of bug. 463 tests in total, all run in CI.
 
 | Layer | Tool | Count | Catches |
 |---|---|---|---|
-| sensord unit | Unity (C), under ASan + UBSan | 36 | Parser edge cases, buffer bounds, threshold and fault logic, stuck detection without false positives |
+| sensord unit | Unity (C), under ASan + UBSan | 44 | Parser edge cases, buffer bounds, threshold and fault logic, stuck detection without false positives, the hwmon backend against a fake sysfs tree |
 | redfishd unit | pytest + a fake sensord | 272 | Error mapping, auth and sessions (with an injectable clock), query-parameter rules (a route walk, like the auth one), protocol headers, action validation, image parsing, crash recovery of the A/B store, readers racing an update thread, task lifecycle |
 | Integration | pytest against the real daemon, release and ASan builds | 107 | Protocol over a real socket, malformed input, client limits, signals, stale sockets, every fault mode observed through Redfish and cleared, sensors staying readable during a firmware update |
 | Conformance | DMTF JSON schemas, part of the integration suite | (17) | Wrong property names, invalid enum values, broken links, in healthy, faulted, stuck and powered-off states, and for completed and rolled-back update Tasks |
 | Smoke | `scripts/smoke_test.sh` against `docker compose` | 9 | Problems that only show up in the shipped images and wiring |
 | Service Validator | DMTF `rf_service_validator` against `docker compose` | 1 run, ~380 property checks | Anything the DMTF CSDL schemas define that our JSON-schema tests miss, plus `$metadata` itself, checked by DMTF's own tool rather than ours |
+| Platform | pytest booting the guest on QEMU, plus the Compose stack on it | 40 | Driver binding and readings, KUnit in the guest, alarms and the fault log under injected faults, the daemon on real hwmon, a fault traveling from the emulated chip to Redfish |
 | Protocol Validator | DMTF `rf_protocol_validator` against `docker compose` | 1 run, ~240 assertions | HTTP behaviour the body checks cannot see: missing headers, wrong status codes, session rules, account ETags. Its first run found 7 such bugs. It is held to a list of known failures, each with its reason; a new failure fails CI, and so does a known one that starts passing, so the list cannot go stale. Adding the roles, then TLS, proved that rule: each time the check demanded the entry be removed. The list is now empty |
+
+Both DMTF validators run twice: against the simulated stack and against the platform stack.
+The QEMU device's own qtests (10) run where the patches are developed, not yet in CI.
 
 The checks are complementary. For example, the DMTF schema accepts any string for
 `ReadingUnits`, so only a unit test catches `"C"` where Redfish requires UCUM `"Cel"`.
@@ -199,6 +214,62 @@ hide a failure. A green night sends a message too, so silence means the pipeline
   response, before any Task exists. Only an image that will really be installed gets a Task,
   and its blocking file I/O runs in a worker thread so the event loop keeps serving requests.
 
+## Platform layer
+
+The same Redfish service, with the sensor data coming from a real Linux driver stack instead of
+the simulation:
+
+```mermaid
+flowchart TB
+    client["Redfish client"]
+    subgraph compose["docker compose + platform/compose.yml"]
+        redfishd["<b>redfishd</b> (unchanged)"]
+        bridge["socat"]
+        subgraph qemu["qemu container: QEMU ast2600-evb (AST2600 BMC SoC)"]
+            subgraph guest["Buildroot Linux guest"]
+                gsocat["socat :7000"]
+                sensord["<b>sensord -b hwmon</b>"]
+                hwmon["/sys/class/hwmon"]
+                driver["<b>mb_psu100</b> PMBus driver<br/>(out-of-tree module)"]
+            end
+            i2c["AST2600 I2C controller (upstream)"]
+            psu["<b>MB-PSU100</b> device model<br/>(QEMU patch series)"]
+        end
+    end
+    client -- HTTPS --> redfishd
+    redfishd -- Unix socket --> bridge
+    bridge -- "TCP, port forward<br/>inside the qemu container" --> gsocat
+    gsocat --> sensord --> hwmon --> driver --> i2c --> psu
+    qmp["qmp_inject.py"] -. "QMP: set a reading" .-> psu
+```
+
+Bold boxes are this project's code; the chip is fictional on purpose, so that its Linux driver
+has to be written too (a real one would already have an upstream driver).
+
+```sh
+platform/qemu/build.sh            # QEMU v11.1.3 + 5 patches (5-10 min)
+platform/scripts/build_image.sh   # Buildroot image (about 15 min from scratch)
+docker compose -f docker-compose.yml -f platform/compose.yml up --build --wait
+docker compose -f docker-compose.yml -f platform/compose.yml exec qemu \
+    qmp_inject.py temperature 110000                    # the PSU at 110 °C: chassis Critical
+.venv/bin/pytest platform/tests                         # boots the guest; 40 tests
+```
+
+- **The QEMU device** implements PMBus 1.3 registers, LINEAR11/16 encodings, limits, latching
+  STATUS bits and a manufacturer fault log. QEMU's PMBus framework needed two hooks (it compared
+  LINEAR11 limits as raw words, and never let a device see CLEAR_FAULTS) and write-1-to-clear
+  STATUS registers, which Linux relies on.
+- **The driver** uses the kernel's PMBus core the way vendor drivers do: a `read_word_data` hook
+  turns a non-standard hotspot register into a second temperature, limits the chip lacks are
+  hidden, and the fault log is in debugfs. KUnit covers the conversion.
+- **sensord** finds devices by hwmon name (the `hwmonN` index is not stable) and takes status from
+  the chip's alarm files rather than its own thresholds. Faults go into the chip over QMP, so in
+  this mode the daemon refuses its own fault commands.
+- **In CI** QEMU and the image are built only when their inputs change: only the four files a
+  boot needs are cached, about 43 MB instead of gigabytes of build tree.
+- On this stack the chassis is `Warning` even when nothing is wrong: QEMU models no fans, GPU or
+  inlet sensor, so those read as unavailable, and losing a sensor is never `OK`.
+
 ## Bugs found along the way
 
 Two concurrency bugs, both found, proven and fixed the same way: make the rare interleaving
@@ -221,6 +292,12 @@ the fix.
   two requests made it fail every time. The fix reads the active slot first: the commit flips
   both together, so if the backup still shows the trial afterwards, the earlier read predates
   the commit. No sleep, no retry.
+- **Two in QEMU's PMBus framework.** Its CML error path ORed the command code into STATUS_WORD
+  instead of the CML bit; that fix went to qemu-devel as a patch. And writing a STATUS register
+  stored the value instead of clearing the bits written, so when Linux cleared one alarm it
+  cleared another and kept the first. The platform's fault tests found it (6 of them fail on the
+  QEMU before the fix); it is still to be checked against the PMBus specification before it is
+  reported upstream.
 
 ## Known limitations
 
@@ -247,9 +324,10 @@ uses to check that Basic auth and logins require HTTPS: it marks those two check
 - [x] `AccountService` with the predefined roles (read-only)
 - [x] HTTPS with a self-signed certificate made on first start; no Protocol Validator failures
 - [x] Nightly regression scheduled by Coworkify, with failures triaged by a Codoctopus agent step
-- [ ] Platform layer: a Buildroot image on QEMU's AST2600 machine, a fictional PMBus power
+- [x] Platform layer: a Buildroot image on QEMU's AST2600 machine, a fictional PMBus power
       supply (MB-PSU100) as a QEMU device model, its Linux driver, and `sensord` reading hwmon,
-      so a reading travels register → kernel → Redfish (plan in [CLAUDE.md](CLAUDE.md#platform-layer-weeks-510-planned))
+      so a reading travels register → kernel → Redfish; all of it booted and tested in CI
+- [ ] A fan controller with its own hwmon driver, to feed the fan sensors on the platform
 
 ## Development
 
@@ -269,8 +347,12 @@ RSV=/tmp/dmtf/bin/rf_service_validator scripts/service_validator.sh
 RPV=/tmp/dmtf/bin/rf_protocol_validator scripts/protocol_validator.sh
 ```
 
+The platform layer's commands are in [Platform layer](#platform-layer); building QEMU needs
+`ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison`.
+
 Layout: `sensord/` (C daemon), `redfishd/` (FastAPI app), `tests/` (integration and
-conformance, plus the vendored schemas), and `scripts/`. [CLAUDE.md](CLAUDE.md) holds the
+conformance, plus the vendored schemas), `scripts/`, and `platform/` (QEMU patches, driver,
+Buildroot tree, Compose override, platform tests). [CLAUDE.md](CLAUDE.md) holds the
 detailed specification and conventions.
 
 ## License

@@ -48,6 +48,7 @@ mini-bmc/
 │                         # protocol_validator.sh (DMTF validators), check_protocol_report.py,
 │                         # sensordctl.sh (raw sensord requests), make_fw_image.py
 ├── ops/coworkify/        # nightly.py (workflow definition + installer), steps/ (its Python steps)
+├── platform/             # QEMU patches, Linux driver, Buildroot tree, Compose override, tests
 ├── docker-compose.yml
 ├── .github/workflows/ci.yml
 └── CLAUDE.md
@@ -72,6 +73,7 @@ Source modules (`sensord/src/`):
 - `sensors.[ch]` — sensor table, simulation step, thresholds, fault injection (no I/O)
 - `protocol.[ch]` — one request line in, one response line out (pure, unit-tested)
 - `server.[ch]` — poll()-based Unix socket server, signal handling
+- `hwmon.[ch]` — the hwmon backend: reads sysfs into the sensor table (Week 9)
 - `main.c` — option / environment parsing
 
 ### Interface
@@ -83,7 +85,8 @@ Source modules (`sensord/src/`):
   `hwmon`), `-r`/`SENSORD_HWMON_ROOT` (default `/sys/class/hwmon`). In hwmon mode each tick reads
   sysfs instead of simulating, the first read happens before the socket exists, and a root that
   cannot be opened exits with status 1.
-- Sensors: `cpu_temp`, `gpu_temp`, `inlet_temp` (°C), `fan1_rpm`, `fan2_rpm` (RPM), `psu_watts` (W).
+- Sensors: `cpu_temp`, `gpu_temp`, `inlet_temp`, `psu_temp`, `psu_hotspot` (°C), `fan1_rpm`,
+  `fan2_rpm` (RPM), `psu_watts` (W), `psu_vin` (V), `psu_iout` (A).
 - Requests (one JSON object per line; request values must be strings):
   - `{"cmd": "read_all"}` → `{"ok": true, "sensors": [{"name": "...", "value": 42.0, "unit": "C", "status": "ok", "stuck": false}, ...]}`
   - `{"cmd": "read", "sensor": "cpu_temp"}` → `{"ok": true, "sensor": {...}}`
@@ -292,9 +295,10 @@ CI side: `workflow_dispatch` input `repeat` loops the integration suite; each ru
 "failed in K of N runs" when repeated (max 10 per step, GitHub's limit). The concurrency group
 includes the event, so a push cannot cancel the nightly dispatch.
 
-## Platform layer (Weeks 5–10, planned)
+## Platform layer (Weeks 5–10)
 
-Status: Weeks 5 to 9 done (below); the rest is specification. Update this section as each week lands.
+Status: Weeks 5 to 10 done (below). The sections after them are the original specification, kept as
+the record of the design; where a week changed it, that week says so.
 
 ### Week 5: the image boots and reads the board sensor
 
@@ -309,7 +313,8 @@ platform/scripts/run_qemu.sh      # boot on ast2600-evb, console on the terminal
   (`platform/br2-external/BUILDROOT_REF`); both scripts refuse to build if the tag has moved.
   Ubuntu 22.04's QEMU 6.2 is unusable: its `ast2600-evb` reuses the AST2500 I2C layout, with no
   TMP105 on bus 8. Host packages for the QEMU build: `ninja-build pkg-config libglib2.0-dev
-  libpixman-1-dev python3-venv flex bison`.
+  libpixman-1-dev libslirp-dev python3-venv flex bison` (libslirp from Week 9; `build.sh` passes
+  `--enable-slirp`, so its absence fails the build instead of leaving QEMU without networking).
 - `mini_bmc_ast2600_defconfig` differs from Buildroot's `aspeed_ast2600evb_defconfig` only as its
   header lists: no U-Boot or flash image (QEMU loads `zImage`, `rootfs.cpio` and the DTB with
   `-kernel/-initrd/-dtb`; the console comes from the DTB's `bootargs`), `i2c-tools` (needs
@@ -447,6 +452,39 @@ docker compose -f docker-compose.yml -f platform/compose.yml exec qemu qmp_injec
 - Tests: `test_sensord.py` (6, in the guest and through the port forward) and `test_stack.py` (3:
   the Compose stack under its own project name and port, QMP overtemp -> Warning, then Critical
   `HealthRollup`; brought down afterwards).
+
+### Week 10: the platform in CI
+
+```
+.github/workflows/ci.yml   # jobs platform-qemu, platform-image (build + cache), platform (tests, validators)
+PLATFORM_REQUIRED=1 .venv/bin/pytest platform/tests     # as CI runs it: a missing build fails, not skips
+```
+
+- `platform-qemu` and `platform-image` run in parallel. Each caches only what a boot needs
+  (`qemu-system-arm`; `zImage`, `rootfs.cpio`, the DTB: about 43 MB compressed), keyed on every
+  input: QEMU on `QEMU_REF`, `build.sh`, the patches and the OS (the binary links against it); the
+  image on `br2-external/`, `driver/`, `build_image.sh` and sensord's `Makefile` and `src/` (the
+  image contains them). `actions/cache/restore` with `lookup-only` ends a job on a hit without
+  downloading; `cache/save` runs right after the build, so a later failure keeps it. A pull request
+  reads main's caches but not the reverse: the first main run after a change rebuilds. Measured on
+  GitHub (2026-12-20, cold): QEMU 4:40, image 16:10, the `platform` job 2:08. Rehearsed first in
+  an `ubuntu:24.04` container with the same package lists.
+- `platform` restores both (`fail-on-cache-miss`; the paths must be spelled exactly as when saved,
+  they are part of the cache version), installs QEMU's runtime libraries, runs `platform/tests` with
+  `PLATFORM_REQUIRED=1` (`guest.skip_or_fail`: in CI a skip would make a broken cache look green)
+  and `PLATFORM_BASE=ubuntu:24.04` (the qemu container's base, a `compose.yml` build arg, default
+  22.04: it must match where QEMU was built). Then, even after a failed test, it starts the stack
+  with `COMPOSE_FILE=docker-compose.yml:platform/compose.yml` and runs both DMTF validators;
+  reports in `platform-validator-reports`. `test_stack.py` prints the container logs when the
+  stack does not come up.
+- `service_validator.sh` sees the `qemu` service and sets the PSU to 110 °C over QMP (back to
+  45 °C on exit) instead of calling sensord. Unreadable sensors are there already (no fans in
+  QEMU); there is no stuck shape on this stack. Locally: platform 374 PASS, simulated 385 PASS,
+  Protocol Validator 241 PASS, all with 0 WARN and 0 FAIL. Fixed with it: `curl | grep -q` under
+  `pipefail` could fail when grep exited first (shellcheck SC2337).
+- Not in CI yet: the QEMU qtests (10). They could run in `platform-qemu` on a cache miss, exactly
+  when the patches change.
+- Nightly: a cold run adds about 20 minutes, inside its 60-minute `wait_for`.
 
 ### Goal
 
@@ -632,7 +670,7 @@ and accept `pwm1`; a write about writing the QEMU device; send the device model 
 - [x] **Week 7** — platform: `mb_psu100` Linux PMBus driver (temp2 hook, debugfs fault log), board DTS, KUnit; loaded at boot by mdev
 - [x] **Week 8** — platform: fault injection over QMP (`qmp_inject.py`), hwmon alarms and fault log; QEMU device clears faults the way Linux expects
 - [x] **Week 9** — platform: `sensord -b hwmon` in the guest, bridged to redfishd through Compose; an overtemp set over QMP turns the Redfish chassis Critical
-- [ ] **Week 10** — platform: CI job that boots QEMU and runs the end-to-end suite and DMTF validators
+- [x] **Week 10** — platform in CI: QEMU and the guest image built and cached, 40 platform tests, both DMTF validators on the platform stack; README platform section and diagram
 
 ## References
 
