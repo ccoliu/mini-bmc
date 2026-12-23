@@ -293,11 +293,11 @@ the fix.
   both together, so if the backup still shows the trial afterwards, the earlier read predates
   the commit. No sleep, no retry.
 - **Two in QEMU's PMBus framework.** Its CML error path ORed the command code into STATUS_WORD
-  instead of the CML bit; that fix went to qemu-devel as a patch. And writing a STATUS register
-  stored the value instead of clearing the bits written, so when Linux cleared one alarm it
-  cleared another and kept the first. The platform's fault tests found it (6 of them fail on the
-  QEMU before the fix); it is still to be checked against the PMBus specification before it is
-  reported upstream.
+  instead of the CML bit, and so did its MAX34451 model. And writing a STATUS register stored the
+  value instead of clearing the bits written (PMBus 1.3.1 Part II, 10.2.4), so when Linux cleared
+  one alarm it cleared another and kept the first. The platform's fault tests found it (6 of them
+  fail on the QEMU before the fix). All three fixes went to qemu-devel as patches, each with a
+  test that fails without it.
 
 ## Known limitations
 

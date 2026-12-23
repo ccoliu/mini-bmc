@@ -9,13 +9,15 @@ one fault by writing its bit, as Linux does with parts of PMBus 1.2 and
 later, that is the opposite: the bit written stays set and every other
 one is lost, and a host could raise faults that never happened.
 
-Clear the bits that are written as 1 and leave the others alone.
+Clear the bits that are written as 1 and leave the others alone, as
+PMBus 1.3.1 Part II section 10.2.4 specifies. It excludes STATUS_BYTE
+and STATUS_WORD, so writes to those two are left as they were.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: ccoliu <frgnd5433@gmail.com>
 ---
- hw/i2c/pmbus_device.c | 18 +++++++++---------
- 1 file changed, 9 insertions(+), 9 deletions(-)
+ hw/i2c/pmbus_device.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
 
 diff --git a/hw/i2c/pmbus_device.c b/hw/i2c/pmbus_device.c
 index b416e9af75..9e9071ddc6 100644
@@ -25,13 +27,11 @@ index b416e9af75..9e9071ddc6 100644
          break;
  
      case PMBUS_STATUS_BYTE:               /* R/W byte */
--        pmdev->pages[index].status_word = pmbus_receive8(pmdev);
-+        pmdev->pages[index].status_word &= ~pmbus_receive8(pmdev);
+         pmdev->pages[index].status_word = pmbus_receive8(pmdev);
          break;
  
      case PMBUS_STATUS_WORD:               /* R/W word */
--        pmdev->pages[index].status_word = pmbus_receive16(pmdev);
-+        pmdev->pages[index].status_word &= ~pmbus_receive16(pmdev);
+         pmdev->pages[index].status_word = pmbus_receive16(pmdev);
          break;
  
      case PMBUS_STATUS_VOUT:               /* R/W byte */
