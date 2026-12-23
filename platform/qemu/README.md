@@ -24,7 +24,7 @@ Readings are QOM properties in milli-units, settable over QMP:
 |---|---|
 | 0001 `pmbus_device`: `check_limits` hook | Lets a device replace the framework's limit checks |
 | 0002 `pmbus_device`: `clear_faults` hook | Lets a device clear its own fault state on CLEAR_FAULTS |
-| 0003 `pmbus_device`: write-1-to-clear STATUS | A STATUS write clears the bits written instead of storing the value |
+| 0003 `pmbus_device`: write-1-to-clear STATUS | A STATUS write clears the bits written instead of storing the value (not STATUS_BYTE/WORD) |
 | 0004 `hw/sensor`: MB-PSU100 model | The device: registers, limits, status bits, fault log |
 | 0005 `tests/qtest`: MB-PSU100 test | Register-level tests, no guest needed |
 
@@ -63,8 +63,13 @@ alarm it reads as set and counts on the chip raising it again while the conditio
 (PMBUS_REVISION 0x33): Linux then clears an alarm by writing its bit to the STATUS register rather
 than sending CLEAR_FAULTS, which would also wipe the fault log. QEMU stored such a write as the
 new value, so writing OT_WARN cleared OT_FAULT and left OT_WARN set; patch 0003 makes the STATUS
-registers write-1-to-clear. That looks like another upstream bug; to be checked against the PMBus
-specification before it is reported. STATUS_WORD's summary bits stay set until CLEAR_FAULTS.
+registers write-1-to-clear, as PMBus 1.3.1 Part II section 10.2.4 specifies (sent to qemu-devel on
+2026-12-22).
+
+**Known gap: STATUS_BYTE and STATUS_WORD.** 10.2.4 excludes them: their bits should follow the
+lower registers (10.2.5). QEMU does not do that. The summary bits stay set until CLEAR_FAULTS, and
+a write to either register still stores the value, as upstream does; for STATUS_BYTE that also
+clears the high byte of STATUS_WORD.
 
 ## Tests
 

@@ -351,7 +351,8 @@ platform/scripts/run_qemu.sh -device mb-psu100,bus=aspeed.i2c.bus.8,address=0x58
 - Framework gaps found: limits are compared as raw words (wrong for LINEAR11, hence
   `check_limits`); CLEAR_FAULTS never reaches the device (hence `clear_faults`); the default check
   skips a page whose OPERATION is off; `pmbus_cml_error()` ORs the 0x7E command code into
-  STATUS_WORD (upstream bug, still in master; a fix is to be sent to qemu-devel after Week 6).
+  STATUS_WORD (upstream bug; fix sent to qemu-devel 2026-12-08, the same one in `max34451.c`
+  2026-12-23).
 - Fixed LINEAR11 exponent per reading (TEMP −2, VIN −5, IOUT −4, POUT −1); the QOM setter keeps the
   exponent already in the register and rejects values outside the 11-bit mantissa. VOUT is LINEAR16
   with a read-only VOUT_MODE (writes set CML). Decoding is 64-bit (host limits up to exponent +15).
@@ -408,8 +409,10 @@ platform/scripts/qmp_inject.py temperature          # print it
   checks, and the device reports PMBUS_REVISION 1.3, so Linux clears one STATUS bit per alarm
   instead of sending CLEAR_FAULTS (which also wipes MFR_FAULT_LOG). That needed a fifth patch:
   QEMU stored a STATUS write as the value, so writing OT_WARN cleared OT_FAULT and kept OT_WARN;
-  STATUS registers are now write-1-to-clear. Probably another upstream bug: check the PMBus
-  specification before reporting it. STATUS_WORD's summary bits stay set until CLEAR_FAULTS.
+  STATUS registers are now write-1-to-clear (PMBus 1.3.1 Part II 10.2.4; sent to qemu-devel
+  2026-12-22). Not STATUS_BYTE/WORD, which 10.2.4 excludes: patch 0003 changed them too until
+  2026-12-23. Known gap: their bits should follow the lower registers (10.2.5), but stay set until
+  CLEAR_FAULTS, and a write to them stores the value, as upstream does.
 - Latching, as PMBus requires: a bit set stays set after the reading recovers, until it is cleared
   with the condition gone. So clear after restoring the readings (the fixtures do).
 - `platform/tests/test_faults.py` (8): warning and fault for OT, OC and VIN UV, both alarm read
